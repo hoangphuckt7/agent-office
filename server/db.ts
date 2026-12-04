@@ -12,6 +12,7 @@ import type {
   Skill,
   Task,
   TaskStatus,
+  TokenStats,
 } from './types.js';
 
 export function createDatabase(dbPath: string) {
@@ -54,6 +55,8 @@ export function createDatabase(dbPath: string) {
       default_lane TEXT NOT NULL DEFAULT 'api' CHECK(default_lane IN ('api','cpu','gpu')),
       tools_json TEXT NOT NULL DEFAULT '[]',
       skills_json TEXT NOT NULL DEFAULT '[]',
+      daily_token_limit INTEGER NOT NULL DEFAULT 0,
+      fallback_provider_id TEXT REFERENCES providers(id) ON DELETE SET NULL,
       status TEXT NOT NULL DEFAULT 'idle' CHECK(status IN ('idle','working','waiting')),
       is_orchestrator INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
@@ -105,6 +108,11 @@ export function createDatabase(dbPath: string) {
       content TEXT NOT NULL DEFAULT '',
       source_path TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL DEFAULT ''
     );
 
     CREATE INDEX IF NOT EXISTS idx_tasks_queue ON tasks(status, resource_lane, priority DESC, created_at ASC);
@@ -185,18 +193,25 @@ export function createDatabase(dbPath: string) {
     getOrchestrator: (): Agent | undefined =>
       db.prepare('SELECT * FROM agents WHERE is_orchestrator = 1 LIMIT 1').get() as unknown as Agent | undefined,
     createAgent: (
-      a: Omit<Agent, 'id' | 'status' | 'created_at' | 'tools_json' | 'skills_json'> & {
+      a: Omit<
+        Agent,
+        'id' | 'status' | 'created_at' | 'tools_json' | 'skills_json' | 'daily_token_limit' | 'fallback_provider_id'
+      > & {
         tools_json?: string;
         skills_json?: string;
+        daily_token_limit?: number;
+        fallback_provider_id?: string | null;
       }
     ): Agent => {
       const id = 'ag_' + randomUUID().slice(0, 8);
       const created_at = new Date().toISOString();
       const tools_json = a.tools_json ?? '[]';
       const skills_json = a.skills_json ?? '[]';
+      const daily_token_limit = Math.max(0, Number(a.daily_token_limit ?? 0));
+      const fallback_provider_id = a.fallback_provider_id ?? null;
       db.prepare(
-        `INSERT INTO agents (id, department_id, name, role, system_prompt, provider_id, model, default_lane, tools_json, skills_json, status, is_orchestrator, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)`
+        `INSERT INTO agents (id, department_id, name, role, system_prompt, provider_id, model, default_lane, tools_json, skills_json, daily_token_limit, fallback_provider_id, status, is_orchestrator, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)`
       ).run(
         id,
         a.department_id,
@@ -208,17 +223,29 @@ export function createDatabase(dbPath: string) {
         a.default_lane,
         tools_json,
         skills_json,
+        daily_token_limit,
+        fallback_provider_id,
         a.is_orchestrator ? 1 : 0,
         created_at
       );
-      return { id, ...a, tools_json, skills_json, status: 'idle', is_orchestrator: a.is_orchestrator ? 1 : 0, created_at };
+      return {
+        id,
+        ...a,
+        tools_json,
+        skills_json,
+        daily_token_limit,
+        fallback_provider_id,
+        status: 'idle',
+        is_orchestrator: a.is_orchestrator ? 1 : 0,
+        created_at,
+      };
     },
     updateAgent: (id: string, patch: Partial<Omit<Agent, 'id' | 'created_at'>>): Agent | undefined => {
       const cur = db.prepare('SELECT * FROM agents WHERE id = ?').get(id) as unknown as Agent | undefined;
       if (!cur) return undefined;
       const next = { ...cur, ...patch };
       db.prepare(
-        `UPDATE agents SET department_id = ?, name = ?, role = ?, system_prompt = ?, provider_id = ?, model = ?, default_lane = ?, tools_json = ?, skills_json = ?, status = ?, is_orchestrator = ? WHERE id = ?`
+        `UPDATE agents SET department_id = ?, name = ?, role = ?, system_prompt = ?, provider_id = ?, model = ?, default_lane = ?, tools_json = ?, skills_json = ?, daily_token_limit = ?, fallback_provider_id = ?, status = ?, is_orchestrator = ? WHERE id = ?`
       ).run(
         next.department_id,
         next.name,
@@ -229,6 +256,8 @@ export function createDatabase(dbPath: string) {
         next.default_lane,
         next.tools_json ?? '[]',
         next.skills_json ?? '[]',
+        Math.max(0, Number(next.daily_token_limit ?? 0)),
+        next.fallback_provider_id ?? null,
         next.status,
         next.is_orchestrator ? 1 : 0,
         id
@@ -288,6 +317,23 @@ export function createDatabase(dbPath: string) {
         }
       }
       db.prepare('DELETE FROM skills WHERE id = ?').run(id);
+    },
+
+    // --- Company Profile (Settings) ---
+    getCompanyProfile: (): { office_name: string; company_context: string } => {
+      const rows = db.prepare('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>;
+      const map = new Map(rows.map((r) => [r.key, r.value]));
+      return {
+        office_name: map.get('office_name') ?? 'Văn phòng Trợ lý Agent',
+        company_context: map.get('company_context') ?? '',
+      };
+    },
+    setCompanyProfile: (p: { office_name?: string; company_context?: string }) => {
+      const upsert = db.prepare(
+        `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      );
+      if (p.office_name !== undefined) upsert.run('office_name', p.office_name.trim() || 'Văn phòng Trợ lý Agent');
+      if (p.company_context !== undefined) upsert.run('company_context', p.company_context.trim());
     },
 
     // --- Missions ---
@@ -436,6 +482,95 @@ export function createDatabase(dbPath: string) {
       };
     },
 
+    // --- Token Usage Stats (Today) ---
+    getAgentTokensToday: (agentId: string): number => {
+      const todayPrefix = new Date().toISOString().slice(0, 10) + '%';
+      const row = db
+        .prepare('SELECT COALESCE(SUM(tokens_used), 0) as total FROM messages WHERE agent_id = ? AND created_at LIKE ?')
+        .get(agentId, todayPrefix) as { total: number };
+      return Number(row?.total ?? 0);
+    },
+    getTokenStatsToday: (window: 'hour' | 'day' | 'week' = 'day'): TokenStats => {
+      const since =
+        window === 'hour'
+          ? new Date(Date.now() - 3_600_000).toISOString()
+          : window === 'week'
+            ? new Date(Date.now() - 7 * 86_400_000).toISOString()
+            : new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z';
+      const agents = db.prepare('SELECT * FROM agents ORDER BY is_orchestrator DESC, created_at ASC').all() as unknown as Agent[];
+      const providers = db.prepare('SELECT * FROM providers').all() as unknown as Provider[];
+      const provMap = new Map(providers.map((p) => [p.id, p]));
+
+      const agentRows = db
+        .prepare(
+          'SELECT agent_id, COALESCE(SUM(tokens_used), 0) as used FROM messages WHERE created_at >= ? AND agent_id IS NOT NULL GROUP BY agent_id'
+        )
+        .all(since) as Array<{ agent_id: string; used: number }>;
+      const usedByAgent = new Map(agentRows.map((r) => [r.agent_id, Number(r.used)]));
+
+      let total_today = 0;
+      let warn_count = 0;
+      let exceeded_count = 0;
+      const byProvAcc = new Map<string, { provider_id: string; name: string; type: Provider['type']; used: number }>();
+
+      const by_agent = agents.map((a) => {
+        const used = usedByAgent.get(a.id) ?? 0;
+        total_today += used;
+        const limit = Number(a.daily_token_limit ?? 0);
+        const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+        const status: TokenStats['by_agent'][number]['status'] =
+          limit <= 0 ? 'unlimited' : used >= limit ? 'exceeded' : pct >= 80 ? 'warn' : 'ok';
+        if (status === 'warn') warn_count += 1;
+        if (status === 'exceeded') exceeded_count += 1;
+
+        const prov = a.provider_id ? provMap.get(a.provider_id) : undefined;
+        if (prov && used > 0) {
+          const cur = byProvAcc.get(prov.id) ?? { provider_id: prov.id, name: prov.name, type: prov.type, used: 0 };
+          cur.used += used;
+          byProvAcc.set(prov.id, cur);
+        }
+
+        return {
+          agent_id: a.id,
+          name: a.name,
+          provider_name: prov?.name ?? 'Chưa gắn',
+          used,
+          limit,
+          pct,
+          status,
+        };
+      });
+
+      // Sort: exceeded/warn first, then highest usage
+      by_agent.sort((a, b) => {
+        const rank = (s: string) => (s === 'exceeded' ? 3 : s === 'warn' ? 2 : s === 'ok' ? 1 : 0);
+        return rank(b.status) - rank(a.status) || b.used - a.used;
+      });
+
+      const missionRows = db
+        .prepare(
+          `SELECT m.id as mission_id, m.code, m.title, m.color, COALESCE(SUM(msg.tokens_used), 0) as used
+           FROM messages msg
+           JOIN tasks t ON msg.task_id = t.id
+           JOIN missions m ON t.mission_id = m.id
+           WHERE msg.created_at >= ?
+           GROUP BY m.id
+           HAVING used > 0
+           ORDER BY used DESC
+           LIMIT 6`
+        )
+        .all(since) as TokenStats['by_mission'];
+
+      return {
+        total_today,
+        warn_count,
+        exceeded_count,
+        by_agent,
+        by_provider: [...byProvAcc.values()].sort((a, b) => b.used - a.used),
+        by_mission: missionRows,
+      };
+    },
+
     // --- Mission completion check ---
     syncMissionStatus: (missionId: string) => {
       const rows = db.prepare('SELECT status FROM tasks WHERE mission_id = ?').all(missionId) as { status: TaskStatus }[];
@@ -467,6 +602,12 @@ function migrateSchema(db: DatabaseSync) {
   }
   if (!cols.some((c) => c.name === 'skills_json')) {
     db.exec("ALTER TABLE agents ADD COLUMN skills_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!cols.some((c) => c.name === 'daily_token_limit')) {
+    db.exec('ALTER TABLE agents ADD COLUMN daily_token_limit INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!cols.some((c) => c.name === 'fallback_provider_id')) {
+    db.exec('ALTER TABLE agents ADD COLUMN fallback_provider_id TEXT REFERENCES providers(id) ON DELETE SET NULL');
   }
 }
 

@@ -44,9 +44,39 @@ export interface Agent {
   default_lane: ResourceLane;
   tools_json: string;
   skills_json: string;
+  daily_token_limit: number;
+  fallback_provider_id: string | null;
   status: AgentStatus;
   is_orchestrator: number;
   created_at: string;
+}
+
+export interface TokenStats {
+  total_today: number;
+  warn_count: number;
+  exceeded_count: number;
+  by_agent: Array<{
+    agent_id: string;
+    name: string;
+    provider_name: string;
+    used: number;
+    limit: number;
+    pct: number;
+    status: 'ok' | 'warn' | 'exceeded' | 'unlimited';
+  }>;
+  by_provider: Array<{
+    provider_id: string;
+    name: string;
+    type: ProviderType;
+    used: number;
+  }>;
+  by_mission: Array<{
+    mission_id: string;
+    code: string;
+    title: string;
+    color: string;
+    used: number;
+  }>;
 }
 
 export interface Mission {

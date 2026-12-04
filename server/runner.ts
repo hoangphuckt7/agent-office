@@ -2,10 +2,22 @@ import type { OfficeDB } from './db.js';
 import { bus } from './events.js';
 import { LaneSemaphore } from './lanes.js';
 import { callLLM, type LLMCallOptions, type LLMResult } from './llm.js';
-import { buildToolInstructions, runTool, type ToolName } from './tools.js';
-import type { Agent, Mission, ResourceLane, Task } from './types.js';
+import { buildToolInstructions, ensureMissionFolder, runTool, type ToolName } from './tools.js';
+import type { Agent, Mission, Provider, ResourceLane, Task } from './types.js';
 
 export type LLMInvoker = (opts: LLMCallOptions) => Promise<LLMResult>;
+
+function truncateSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return text.slice(0, maxChars) + '\n...[đã rút gọn tự động để chống tràn ngữ cảnh]';
+}
+
+function isRateLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /429|rate[_ -]?limit|quota|resource_exhausted|too many requests|overloaded/i.test(msg);
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface PlannedSubtask {
   agent_id: string;
@@ -20,15 +32,76 @@ interface PlannedSubtask {
 export class OfficeRunner {
   private runningAgents = new Set<string>();
   private runningTasks = new Set<string>();
+  private bypassBudgetTasks = new Set<string>();
   public readonly lanes: LaneSemaphore;
   private invokeLLM: LLMInvoker;
+  private retryDelaysMs: number[];
 
   constructor(
     private db: OfficeDB,
-    opts?: { lanes?: LaneSemaphore; invokeLLM?: LLMInvoker }
+    opts?: { lanes?: LaneSemaphore; invokeLLM?: LLMInvoker; retryDelaysMs?: number[] }
   ) {
     this.lanes = opts?.lanes ?? new LaneSemaphore();
     this.invokeLLM = opts?.invokeLLM ?? callLLM;
+    this.retryDelaysMs = opts?.retryDelaysMs ?? [2000, 5000];
+  }
+
+  bypassBudgetAndRun(taskId: string) {
+    const task = this.db.getTask(taskId);
+    if (!task) return;
+    this.bypassBudgetTasks.add(taskId);
+    this.db.updateTask(taskId, { status: 'queued', error: '' });
+    this.db.addMessage({
+      task_id: taskId,
+      sender_type: 'user',
+      content: 'Đã cho phép bỏ qua hạn mức token lần này để tiếp tục chạy.',
+    });
+    this.db.syncMissionStatus(task.mission_id);
+    bus.emit('state_changed', { reason: 'budget_overridden' });
+    this.tick();
+  }
+
+  private async callWithResilience(
+    task: Task,
+    agent: Agent,
+    primary: Provider,
+    opts: Omit<LLMCallOptions, 'provider'>
+  ): Promise<LLMResult> {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
+      try {
+        return await this.invokeLLM({ ...opts, provider: primary });
+      } catch (err) {
+        lastErr = err;
+        if (!isRateLimitError(err)) throw err;
+        if (attempt < this.retryDelaysMs.length) {
+          await sleep(this.retryDelaysMs[attempt]);
+          continue;
+        }
+      }
+    }
+
+    // All retries hit 429/quota -> try fallback provider if configured
+    if (agent.fallback_provider_id && agent.fallback_provider_id !== primary.id) {
+      const fb = this.db.getProvider(agent.fallback_provider_id);
+      if (fb && fb.enabled && (fb.type === 'ollama' || fb.api_key.trim())) {
+        this.db.addMessage({
+          task_id: task.id,
+          agent_id: agent.id,
+          sender_type: 'system',
+          content: `[Fallback] ${primary.name} hết quota (429) → tự động chuyển sang ${fb.name} (${fb.default_model}).`,
+        });
+        bus.emit('state_changed', { reason: 'provider_fallback', taskId: task.id });
+        return await this.invokeLLM({
+          ...opts,
+          provider: fb,
+          model: fb.default_model,
+        });
+      }
+    }
+
+    const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
+    throw new Error(`RATE_LIMIT: ${msg}`);
   }
 
   private effectiveLane(task: Task, agent?: Agent): ResourceLane {
@@ -82,6 +155,21 @@ export class OfficeRunner {
 
   private async executeTask(task: Task, agent: Agent, lane: ResourceLane, depth = 0): Promise<void> {
     try {
+      // Layer 3: Per-agent daily token budget check (pause at 100% into review)
+      const bypassed = this.bypassBudgetTasks.delete(task.id);
+      if (!bypassed && agent.daily_token_limit > 0) {
+        const usedToday = this.db.getAgentTokensToday(agent.id);
+        if (usedToday >= agent.daily_token_limit) {
+          const msg = `BUDGET_EXCEEDED: ${agent.name} đã dùng ${usedToday.toLocaleString()}/${agent.daily_token_limit.toLocaleString()} token hôm nay. Bấm "Bỏ qua hạn mức & chạy tiếp" nếu muốn tiếp tục.`;
+          this.db.updateTask(task.id, { status: 'review', error: msg });
+          this.db.updateAgent(agent.id, { status: 'waiting' });
+          this.db.addMessage({ task_id: task.id, agent_id: agent.id, sender_type: 'system', content: msg });
+          this.db.syncMissionStatus(task.mission_id);
+          bus.emit('task_status', { taskId: task.id, status: 'review', error: msg });
+          return;
+        }
+      }
+
       this.db.updateTask(task.id, { status: 'in_progress', error: '', resource_lane: lane });
       this.db.updateAgent(agent.id, { status: 'working' });
       bus.emit('task_status', { taskId: task.id, status: 'in_progress', lane });
@@ -137,9 +225,28 @@ export class OfficeRunner {
       const historyMsgs = this.db
         .listMessages(task.id)
         .filter((m) => m.sender_type === 'user' || m.sender_type === 'handoff')
-        .map((m) => ({ role: 'user' as const, content: m.content }));
+        .slice(-6)
+        .map((m) => ({ role: 'user' as const, content: truncateSafe(m.content, 3000) }));
 
-      const systemPrompt = (agent.system_prompt || `Bạn là ${agent.name}.`) + skillSection + toolInstruction + helpInstruction;
+      const profile = this.db.getCompanyProfile();
+      const companySection = profile.company_context
+        ? `\n\n--- HỒ SƠ CHUNG VĂN PHÒNG (${profile.office_name}) ---\n${profile.company_context}`
+        : '';
+
+      const mission = this.db.getMission(task.mission_id);
+      let folderHint = '';
+      if (mission && allowedTools.some((t) => t === 'read_file' || t === 'write_file' || t === 'list_files')) {
+        const missionDir = ensureMissionFolder(mission.code);
+        folderHint = `\n\n--- TỦ HỒ SƠ DỰ ÁN ---\nThư mục làm việc chung của dự án ${mission.code} là "${missionDir}/" (tài liệu dùng chung toàn văn phòng nằm ở "shared/"). Khi lưu file bằng write_file, đặt tên kèm số đợt và vai trò để không ghi đè đồng nghiệp (VD: "${missionDir}/0${task.stage}-ket-qua.md").`;
+      }
+
+      const systemPrompt =
+        (agent.system_prompt || `Bạn là ${agent.name}.`) +
+        companySection +
+        skillSection +
+        folderHint +
+        toolInstruction +
+        helpInstruction;
       const conversation: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
@@ -147,8 +254,7 @@ export class OfficeRunner {
       ];
 
       let streamed = '';
-      let result = await this.invokeLLM({
-        provider,
+      let result = await this.callWithResilience(task, agent, provider, {
         model: agent.model || provider.default_model,
         messages: conversation,
         onChunk: (chunk) => {
@@ -178,12 +284,11 @@ export class OfficeRunner {
         conversation.push({ role: 'assistant', content: finalText });
         conversation.push({
           role: 'user',
-          content: `Kết quả tool ${toolName} (${toolRes.ok ? 'thành công' : 'lỗi'}):\n${toolRes.output}\n\nHãy tiếp tục hoàn thành nhiệm vụ (nếu đã đủ thông tin thì trả kết quả cuối cùng, không gọi tool nữa).`,
+          content: `Kết quả tool ${toolName} (${toolRes.ok ? 'thành công' : 'lỗi'}):\n${truncateSafe(toolRes.output, 6000)}\n\nHãy tiếp tục hoàn thành nhiệm vụ (nếu đã đủ thông tin thì trả kết quả cuối cùng, không gọi tool nữa).`,
         });
 
         streamed = '';
-        result = await this.invokeLLM({
-          provider,
+        result = await this.callWithResilience(task, agent, provider, {
           model: agent.model || provider.default_model,
           messages: conversation,
           onChunk: (chunk) => {
@@ -271,16 +376,18 @@ export class OfficeRunner {
       bus.emit('task_status', { taskId: task.id, status: nextStatus });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.db.updateTask(task.id, { status: 'failed', error: msg });
+      const isRateLimited = msg.startsWith('RATE_LIMIT:');
+      const nextStatus = isRateLimited ? 'review' : 'failed';
+      this.db.updateTask(task.id, { status: nextStatus, error: msg });
       this.db.addMessage({
         task_id: task.id,
         agent_id: agent.id,
         sender_type: 'system',
-        content: `Lỗi thực thi: ${msg}`,
+        content: isRateLimited ? `Tạm dừng do hết quota: ${msg}` : `Lỗi thực thi: ${msg}`,
       });
-      this.db.updateAgent(agent.id, { status: 'idle' });
+      this.db.updateAgent(agent.id, { status: isRateLimited ? 'waiting' : 'idle' });
       this.db.syncMissionStatus(task.mission_id);
-      bus.emit('task_status', { taskId: task.id, status: 'failed', error: msg });
+      bus.emit('task_status', { taskId: task.id, status: nextStatus, error: msg });
     } finally {
       this.runningTasks.delete(task.id);
       this.runningAgents.delete(agent.id);
@@ -305,7 +412,7 @@ export class OfficeRunner {
         const dep = this.db.getTask(id);
         if (!dep || !dep.result_md) return '';
         const ag = dep.assigned_agent_id ? this.db.getAgent(dep.assigned_agent_id) : undefined;
-        return `### Từ "${dep.title}" (${ag?.name ?? 'Agent'})\n${dep.result_md}`;
+        return `### Từ "${dep.title}" (${ag?.name ?? 'Agent'})\n${truncateSafe(dep.result_md, 10_000)}`;
       })
       .filter(Boolean)
       .join('\n\n');
@@ -347,6 +454,11 @@ export class OfficeRunner {
           })
           .join('\n');
 
+        const profile = this.db.getCompanyProfile();
+        const companyNote = profile.company_context
+          ? `\n\nHồ sơ chung văn phòng (${profile.office_name}):\n${profile.company_context}`
+          : '';
+
         const res = await this.invokeLLM({
           provider: chiefProvider,
           model: chief.model || chiefProvider.default_model,
@@ -355,7 +467,8 @@ export class OfficeRunner {
             {
               role: 'system',
               content:
-                'Bạn là Điều phối trưởng. Hãy chia mục tiêu thành 2 đến 4 đầu việc gọn gàng cho các nhân sự có sẵn. CHỈ trả về JSON hợp lệ dạng mảng: [{"agent_id":"...","title":"...","prompt":"...","stage":1,"depends_on_indexes":[],"requires_approval":false}]. Các việc độc lập để cùng stage (chạy song song), việc tổng hợp để stage cao hơn và ghi depends_on_indexes là chỉ số (0-based) của các bước trước. Bước cuối cùng đặt requires_approval: true.',
+                'Bạn là Điều phối trưởng. Hãy chia mục tiêu thành 2 đến 4 đầu việc gọn gàng cho các nhân sự có sẵn. CHỈ trả về JSON hợp lệ dạng mảng: [{"agent_id":"...","title":"...","prompt":"...","stage":1,"depends_on_indexes":[],"requires_approval":false}]. Các việc độc lập để cùng stage (chạy song song), việc tổng hợp để stage cao hơn và ghi depends_on_indexes là chỉ số (0-based) của các bước trước. Bước cuối cùng đặt requires_approval: true.' +
+                companyNote,
             },
             {
               role: 'user',

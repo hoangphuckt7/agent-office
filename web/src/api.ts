@@ -1,4 +1,4 @@
-import type { MessageDTO, OfficeState } from './types';
+import type { CompanyProfileDTO, MessageDTO, OfficeState, TokenStatsDTO, WorkspaceFileDTO } from './types';
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -14,6 +14,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getState: () => req<OfficeState>('/api/state'),
+  getTokenStats: (window: 'hour' | 'day' | 'week') => req<TokenStatsDTO>(`/api/tokens?window=${window}`),
   getMessages: (taskId: string) => req<MessageDTO[]>(`/api/tasks/${taskId}/messages`),
 
   createMission: (body: { title: string; description?: string; departmentIds?: string[]; requiresApprovalOnFinal?: boolean }) =>
@@ -26,6 +27,7 @@ export const api = {
   reviseTask: (id: string, feedback: string) =>
     req(`/api/tasks/${id}/revise`, { method: 'POST', body: JSON.stringify({ feedback }) }),
   retryTask: (id: string) => req(`/api/tasks/${id}/retry`, { method: 'POST' }),
+  overrideBudget: (id: string) => req(`/api/tasks/${id}/override-budget`, { method: 'POST' }),
 
   createProvider: (body: Record<string, unknown>) =>
     req('/api/providers', { method: 'POST', body: JSON.stringify(body) }),
@@ -55,4 +57,20 @@ export const api = {
   deleteSkill: (id: string) => req(`/api/skills/${id}`, { method: 'DELETE' }),
   importLocalSkills: () =>
     req<{ imported: number; skipped: number; total: number }>('/api/skills/import-local', { method: 'POST' }),
+
+  updateProfile: (body: Partial<CompanyProfileDTO>) =>
+    req<CompanyProfileDTO>('/api/profile', { method: 'PUT', body: JSON.stringify(body) }),
+
+  listWorkspace: () => req<{ files: WorkspaceFileDTO[] }>('/api/workspace'),
+  readWorkspaceFile: (path: string) =>
+    req<{ path: string; content: string; size: number; truncated: boolean }>(
+      `/api/workspace/file?path=${encodeURIComponent(path)}`
+    ),
+  writeWorkspaceFile: (path: string, content: string) =>
+    req<{ path: string; size: number }>('/api/workspace/file', {
+      method: 'POST',
+      body: JSON.stringify({ path, content }),
+    }),
+  deleteWorkspaceFile: (path: string) =>
+    req<{ ok: boolean }>(`/api/workspace/file?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
 };

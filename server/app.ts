@@ -1,13 +1,20 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import type { OfficeDB } from './db.js';
 import { bus } from './events.js';
-import { listProviderModels, testProviderConnection } from './llm.js';
+import { getProviderQuotas, listProviderModels, testProviderConnection } from './llm.js';
 import type { OfficeRunner } from './runner.js';
 import { discoverLocalSkills } from './skills-import.js';
+import {
+  deleteWorkspaceFile,
+  listWorkspaceTree,
+  readWorkspaceFile,
+  safeWorkspacePath,
+  writeWorkspaceFile,
+} from './tools.js';
 import type { Provider, ResourceLane } from './types.js';
 
 function maskProvider(p: Provider) {
@@ -26,6 +33,7 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
   // --- Full Snapshot ---
   app.get('/api/state', (c) => {
     return c.json({
+      profile: db.getCompanyProfile(),
       providers: db.listProviders().map(maskProvider),
       departments: db.listDepartments(),
       agents: db.listAgents(),
@@ -33,7 +41,68 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
       missions: db.listMissions(),
       tasks: db.listTasks(),
       lanes: runner.lanes.stats(),
+      token_stats: { ...db.getTokenStatsToday('day'), provider_quotas: getProviderQuotas() },
     });
+  });
+
+  app.get('/api/tokens', (c) => {
+    const raw = c.req.query('window');
+    const win = raw === 'hour' || raw === 'week' ? raw : 'day';
+    return c.json({ ...db.getTokenStatsToday(win), provider_quotas: getProviderQuotas() });
+  });
+
+  // --- Company Profile ---
+  app.put('/api/profile', async (c) => {
+    const body = await c.req.json();
+    db.setCompanyProfile({
+      office_name: typeof body.office_name === 'string' ? body.office_name : undefined,
+      company_context: typeof body.company_context === 'string' ? body.company_context : undefined,
+    });
+    bus.emit('state_changed', { reason: 'profile_updated' });
+    return c.json(db.getCompanyProfile());
+  });
+
+  // --- Workspace File Cabinet ---
+  app.get('/api/workspace', (c) => {
+    return c.json({ files: listWorkspaceTree() });
+  });
+
+  app.get('/api/workspace/file', (c) => {
+    const relPath = c.req.query('path') ?? '';
+    if (!relPath) return c.json({ error: 'Thiếu tham số path' }, 400);
+    try {
+      if (c.req.query('download') === '1') {
+        const full = safeWorkspacePath(relPath);
+        const buf = readFileSync(full);
+        c.header('Content-Disposition', `attachment; filename="${basename(full)}"`);
+        return c.body(buf);
+      }
+      return c.json(readWorkspaceFile(relPath));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.post('/api/workspace/file', async (c) => {
+    const body = await c.req.json();
+    if (!body.path?.trim()) return c.json({ error: 'Thiếu đường dẫn file' }, 400);
+    try {
+      const res = writeWorkspaceFile(String(body.path), String(body.content ?? ''));
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.delete('/api/workspace/file', (c) => {
+    const relPath = c.req.query('path') ?? '';
+    if (!relPath) return c.json({ error: 'Thiếu tham số path' }, 400);
+    try {
+      deleteWorkspaceFile(relPath);
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
   });
 
   // --- SSE Real-time Stream ---
@@ -182,6 +251,8 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
       default_lane: (['api', 'cpu', 'gpu'].includes(body.default_lane) ? body.default_lane : 'api') as ResourceLane,
       tools_json: Array.isArray(body.tools) ? JSON.stringify(body.tools) : String(body.tools_json ?? '[]'),
       skills_json: Array.isArray(body.skills) ? JSON.stringify(body.skills) : String(body.skills_json ?? '[]'),
+      daily_token_limit: Number(body.daily_token_limit ?? 0) || 0,
+      fallback_provider_id: body.fallback_provider_id || null,
       is_orchestrator: 0,
     });
     bus.emit('state_changed', { reason: 'agent_created' });
@@ -202,6 +273,8 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
     else if (typeof body.tools_json === 'string') patch.tools_json = body.tools_json;
     if (Array.isArray(body.skills)) patch.skills_json = JSON.stringify(body.skills);
     else if (typeof body.skills_json === 'string') patch.skills_json = body.skills_json;
+    if (body.daily_token_limit !== undefined) patch.daily_token_limit = Math.max(0, Number(body.daily_token_limit) || 0);
+    if (body.fallback_provider_id !== undefined) patch.fallback_provider_id = body.fallback_provider_id || null;
 
     const updated = db.updateAgent(c.req.param('id'), patch);
     if (!updated) return c.json({ error: 'Agent không tồn tại' }, 404);
@@ -362,6 +435,14 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
     db.syncMissionStatus(task.mission_id);
     bus.emit('state_changed', { reason: 'task_revised' });
     runner.tick();
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/tasks/:id/override-budget', (c) => {
+    const id = c.req.param('id');
+    const task = db.getTask(id);
+    if (!task) return c.json({ error: 'Task không tồn tại' }, 404);
+    runner.bypassBudgetAndRun(id);
     return c.json({ ok: true });
   });
 

@@ -18,6 +18,64 @@ export interface LLMResult {
   tokensUsed: number;
 }
 
+export interface ProviderQuotaSnapshot {
+  provider_id: string;
+  updated_at: string;
+  credits_remaining?: string;
+  credits_limit?: string;
+  credits_reset?: string;
+  rate_remaining?: string;
+  rate_limit?: string;
+  rate_reset?: string;
+  window_label?: string;
+}
+
+const quotaCache = new Map<string, ProviderQuotaSnapshot>();
+
+export function getProviderQuotas(): Record<string, ProviderQuotaSnapshot> {
+  return Object.fromEntries(quotaCache.entries());
+}
+
+export function captureQuotaHeaders(providerId: string, headers: Headers): ProviderQuotaSnapshot | null {
+  const g = (k: string) => headers.get(k) ?? undefined;
+  const credits_remaining = g('x-credits-remaining');
+  const credits_limit = g('x-credits-limit');
+  const credits_reset = g('x-credits-reset');
+
+  // Support 9Router 4h headers, OpenAI token/req headers, Anthropic headers
+  const rem4h = g('x-ratelimit-remaining-4h');
+  const lim4h = g('x-ratelimit-limit-4h');
+  const rst4h = g('x-ratelimit-reset-4h');
+
+  const remTok = g('x-ratelimit-remaining-tokens') ?? g('anthropic-ratelimit-tokens-remaining');
+  const limTok = g('x-ratelimit-limit-tokens') ?? g('anthropic-ratelimit-tokens-limit');
+  const rstTok = g('x-ratelimit-reset-tokens') ?? g('anthropic-ratelimit-tokens-reset');
+
+  const remReq = g('x-ratelimit-remaining-requests') ?? g('anthropic-ratelimit-requests-remaining');
+  const limReq = g('x-ratelimit-limit-requests') ?? g('anthropic-ratelimit-requests-limit');
+
+  const rate_remaining = rem4h ?? remTok ?? remReq;
+  const rate_limit = lim4h ?? limTok ?? limReq;
+  const rate_reset = rst4h ?? rstTok;
+  const window_label = rem4h ? '4h' : remTok ? 'tokens' : remReq ? 'requests' : undefined;
+
+  if (!credits_remaining && !rate_remaining) return null;
+
+  const snap: ProviderQuotaSnapshot = {
+    provider_id: providerId,
+    updated_at: new Date().toISOString(),
+    credits_remaining,
+    credits_limit,
+    credits_reset,
+    rate_remaining,
+    rate_limit,
+    rate_reset,
+    window_label,
+  };
+  quotaCache.set(providerId, snap);
+  return snap;
+}
+
 function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4));
 }
@@ -85,6 +143,7 @@ async function callGemini(
     const errText = await res.text().catch(() => res.statusText);
     throw new Error(`Gemini lỗi (${res.status}): ${errText.slice(0, 300)}`);
   }
+  captureQuotaHeaders(provider.id, res.headers);
 
   let fullText = '';
   let tokensUsed = 0;
@@ -125,6 +184,7 @@ async function callOpenAI(
     const errText = await res.text().catch(() => res.statusText);
     throw new Error(`OpenAI lỗi (${res.status}): ${errText.slice(0, 300)}`);
   }
+  captureQuotaHeaders(provider.id, res.headers);
 
   let fullText = '';
   await readSSELines(res, (data) => {
@@ -174,6 +234,7 @@ async function callAnthropic(
     const errText = await res.text().catch(() => res.statusText);
     throw new Error(`Anthropic lỗi (${res.status}): ${errText.slice(0, 300)}`);
   }
+  captureQuotaHeaders(provider.id, res.headers);
 
   let fullText = '';
   await readSSELines(res, (data) => {

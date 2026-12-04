@@ -3,9 +3,11 @@ import { api } from './api';
 import { MarkdownView } from './components/MarkdownView';
 import { NewMissionModal } from './components/NewMissionModal';
 import { SettingsModal } from './components/SettingsModal';
+import { TokenChartPopover } from './components/TokenChartPopover';
+import { WorkspaceView } from './components/WorkspaceView';
 import type { MessageDTO, OfficeState, TaskDTO, TaskStatus } from './types';
 
-type ViewMode = 'missions' | 'floor' | 'flow' | 'kanban';
+type ViewMode = 'missions' | 'floor' | 'flow' | 'kanban' | 'workspace';
 
 const STATUS_META: Record<TaskStatus, { label: string; color: string }> = {
   queued: { label: 'Hàng đợi', color: 'var(--muted)' },
@@ -32,6 +34,7 @@ export default function App() {
   const [feedback, setFeedback] = useState('');
   const [showSettings, setShowSettings] = useState(false);
   const [showNewMission, setShowNewMission] = useState(false);
+  const [showTokenChart, setShowTokenChart] = useState(false);
   const [missionStatusFilter, setMissionStatusFilter] = useState<'all' | 'active' | 'done' | 'failed'>('all');
   const [editingMissionId, setEditingMissionId] = useState<string | null>(null);
   const [editMissionTitle, setEditMissionTitle] = useState('');
@@ -150,7 +153,9 @@ export default function App() {
             AO
           </div>
           <div className="min-w-0">
-            <div className="font-semibold text-sm leading-tight truncate">Văn phòng Trợ lý Agent</div>
+            <div className="font-semibold text-sm leading-tight truncate">
+              {state.profile?.office_name || 'Văn phòng Trợ lý Agent'}
+            </div>
             <div className="text-[11px] text-[var(--muted)] leading-tight truncate">
               {state.departments.length} phòng ban · {state.agents.length} nhân sự · SQLite
             </div>
@@ -164,6 +169,7 @@ export default function App() {
               ['floor', 'Phòng ban'],
               ['flow', 'Luồng dự án'],
               ['kanban', 'Bảng tổng việc'],
+              ['workspace', 'Tủ hồ sơ'],
             ] as const
           ).map(([k, label]) => (
             <button
@@ -240,7 +246,7 @@ export default function App() {
           })}
         </div>
 
-        {/* Resource Lanes Bar */}
+        {/* Resource Lanes + Token Chart Pill (accessible from all tabs) */}
         <div className="flex items-center gap-3 text-xs font-mono text-[var(--muted)] shrink-0 pl-3 border-l border-[var(--border)]">
           <span>
             API <strong className="text-[var(--fg)]">{state.lanes.api.active}/{state.lanes.api.limit}</strong>
@@ -257,10 +263,53 @@ export default function App() {
               {state.lanes.gpu.active}/{state.lanes.gpu.limit}
             </strong>
           </span>
+          {state.token_stats && (
+            <button
+              onClick={() => setShowTokenChart((o) => !o)}
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border cursor-pointer transition ${
+                showTokenChart
+                  ? 'bg-[var(--card)] border-[var(--accent)] text-[var(--fg)]'
+                  : 'bg-[var(--card)] border-[var(--border)] text-[var(--fg)] hover:border-[var(--border-hover)]'
+              }`}
+              title="Xem biểu đồ tiêu thụ token hôm nay"
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{
+                  background:
+                    state.token_stats.exceeded_count > 0
+                      ? 'var(--err)'
+                      : state.token_stats.warn_count > 0
+                        ? 'var(--warn)'
+                        : 'var(--ok)',
+                }}
+              />
+              <span>
+                Token{' '}
+                <strong>
+                  {state.token_stats.total_today >= 1000
+                    ? `${(state.token_stats.total_today / 1000).toFixed(1)}k`
+                    : state.token_stats.total_today}
+                </strong>
+              </span>
+              <span className="text-[10px] text-[var(--muted)]">▾</span>
+            </button>
+          )}
         </div>
       </div>
 
+      {showTokenChart && state.token_stats && (
+        <TokenChartPopover
+          initialStats={state.token_stats}
+          providers={state.providers}
+          onClose={() => setShowTokenChart(false)}
+        />
+      )}
+
       {/* Main Split */}
+      {view === 'workspace' ? (
+        <WorkspaceView />
+      ) : (
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <main className="flex-1 flex flex-col min-w-0 overflow-hidden bg-[var(--bg)]">
           {/* VIEW 0: MISSIONS MANAGEMENT */}
@@ -812,14 +861,35 @@ export default function App() {
 
                 {selectedTask.error && (
                   <div className="p-3 rounded-md bg-[var(--bg)] border border-[var(--err)] text-[var(--err)] space-y-2">
-                    <div className="font-medium">Lỗi thực thi</div>
+                    <div className="font-medium">
+                      {selectedTask.error.startsWith('BUDGET_EXCEEDED:')
+                        ? 'Tạm dừng do chạm trần Token'
+                        : selectedTask.error.startsWith('RATE_LIMIT:')
+                          ? 'Tạm dừng do hết Quota API (429)'
+                          : 'Lỗi thực thi'}
+                    </div>
                     <div className="whitespace-pre-wrap">{selectedTask.error}</div>
-                    <button
-                      onClick={handleRetry}
-                      className="px-2.5 py-1 rounded border border-[var(--err)] text-[var(--err)] cursor-pointer"
-                    >
-                      Chạy lại bước này
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {selectedTask.error.startsWith('BUDGET_EXCEEDED:') ? (
+                        <button
+                          onClick={async () => {
+                            setStreamBuf((prev) => ({ ...prev, [selectedTask.id]: '' }));
+                            await api.overrideBudget(selectedTask.id);
+                            await refresh();
+                          }}
+                          className="px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] font-medium cursor-pointer"
+                        >
+                          Bỏ qua hạn mức & chạy tiếp
+                        </button>
+                      ) : (
+                        <button
+                          onClick={handleRetry}
+                          className="px-2.5 py-1 rounded border border-[var(--err)] text-[var(--err)] cursor-pointer"
+                        >
+                          Chạy lại bước này
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -892,6 +962,7 @@ export default function App() {
           )}
         </aside>
       </div>
+      )}
 
       {showSettings && (
         <SettingsModal state={state} onClose={() => setShowSettings(false)} onRefresh={() => void refresh()} />

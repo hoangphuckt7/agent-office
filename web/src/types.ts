@@ -40,6 +40,8 @@ export interface AgentDTO {
   default_lane: ResourceLane;
   tools_json: string;
   skills_json: string;
+  daily_token_limit: number;
+  fallback_provider_id: string | null;
   status: 'idle' | 'working' | 'waiting';
   is_orchestrator: number;
 }
@@ -89,7 +91,61 @@ export interface LaneStats {
   gpu: { active: number; limit: number };
 }
 
+export interface CompanyProfileDTO {
+  office_name: string;
+  company_context: string;
+}
+
+export interface WorkspaceFileDTO {
+  path: string;
+  size: number;
+  updated_at: string;
+  group: 'projects' | 'shared' | 'other';
+}
+
+export interface ProviderQuotaDTO {
+  provider_id: string;
+  updated_at: string;
+  credits_remaining?: string;
+  credits_limit?: string;
+  credits_reset?: string;
+  rate_remaining?: string;
+  rate_limit?: string;
+  rate_reset?: string;
+  window_label?: string;
+}
+
+export interface TokenStatsDTO {
+  total_today: number;
+  warn_count: number;
+  exceeded_count: number;
+  provider_quotas?: Record<string, ProviderQuotaDTO>;
+  by_agent: Array<{
+    agent_id: string;
+    name: string;
+    provider_name: string;
+    used: number;
+    limit: number;
+    pct: number;
+    status: 'ok' | 'warn' | 'exceeded' | 'unlimited';
+  }>;
+  by_provider: Array<{
+    provider_id: string;
+    name: string;
+    type: ProviderType;
+    used: number;
+  }>;
+  by_mission: Array<{
+    mission_id: string;
+    code: string;
+    title: string;
+    color: string;
+    used: number;
+  }>;
+}
+
 export interface OfficeState {
+  profile: CompanyProfileDTO;
   providers: ProviderDTO[];
   departments: DepartmentDTO[];
   agents: AgentDTO[];
@@ -97,4 +153,5 @@ export interface OfficeState {
   missions: MissionDTO[];
   tasks: TaskDTO[];
   lanes: LaneStats;
+  token_stats: TokenStatsDTO;
 }

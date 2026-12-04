@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
 export type ToolName = 'fetch_url' | 'list_files' | 'read_file' | 'write_file';
@@ -12,11 +12,19 @@ export const AVAILABLE_TOOLS: Array<{ id: ToolName; label: string; desc: string 
 
 export function getWorkspaceRoot(): string {
   const root = resolve(process.env.OFFICE_WORKSPACE_DIR ?? join(process.cwd(), 'workspace'));
-  mkdirSync(root, { recursive: true });
+  mkdirSync(join(root, 'projects'), { recursive: true });
+  mkdirSync(join(root, 'shared'), { recursive: true });
   return root;
 }
 
-function safeWorkspacePath(relPath: string): string {
+export function ensureMissionFolder(missionCode: string): string {
+  const safeCode = missionCode.replace(/[^a-zA-Z0-9_-]/g, '');
+  const rel = `projects/${safeCode}`;
+  mkdirSync(safeWorkspacePath(rel), { recursive: true });
+  return rel;
+}
+
+export function safeWorkspacePath(relPath: string): string {
   const root = getWorkspaceRoot();
   const cleaned = (relPath || '.').trim().replace(/^[/\\]+/, '');
   const full = resolve(root, cleaned || '.');
@@ -25,6 +33,69 @@ function safeWorkspacePath(relPath: string): string {
     throw new Error('Đường dẫn không hợp lệ: không được phép truy cập ra ngoài thư mục workspace.');
   }
   return full;
+}
+
+export interface WorkspaceFileEntry {
+  path: string;
+  size: number;
+  updated_at: string;
+  group: 'projects' | 'shared' | 'other';
+}
+
+export function listWorkspaceTree(): WorkspaceFileEntry[] {
+  const root = getWorkspaceRoot();
+  const out: WorkspaceFileEntry[] = [];
+
+  function walk(dir: string, depth: number) {
+    if (depth < 0 || out.length >= 300) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name.startsWith('.')) continue;
+      const full = join(dir, e.name);
+      if (e.isDirectory()) {
+        walk(full, depth - 1);
+      } else if (e.isFile()) {
+        const st = statSync(full);
+        const rel = relative(root, full).replace(/\\/g, '/');
+        const group = rel.startsWith('projects/') ? 'projects' : rel.startsWith('shared/') ? 'shared' : 'other';
+        out.push({ path: rel, size: st.size, updated_at: st.mtime.toISOString(), group });
+      }
+    }
+  }
+
+  walk(root, 4);
+  return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export function readWorkspaceFile(relPath: string, maxBytes = 51_200): { path: string; content: string; size: number; truncated: boolean } {
+  const full = safeWorkspacePath(relPath);
+  const st = statSync(full);
+  if (st.isDirectory()) throw new Error('Đường dẫn là thư mục, không phải file.');
+  const buf = readFileSync(full);
+  const truncated = buf.length > maxBytes;
+  const content = buf.subarray(0, maxBytes).toString('utf8');
+  return { path: relPath.replace(/\\/g, '/'), content, size: st.size, truncated };
+}
+
+export function writeWorkspaceFile(relPath: string, content: string): { path: string; size: number } {
+  const normalized = relPath.trim().replace(/^[/\\]+/, '').replace(/\\/g, '/');
+  if (!normalized || normalized.endsWith('/')) throw new Error('Tên file không hợp lệ.');
+  const full = safeWorkspacePath(normalized);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, content, 'utf8');
+  return { path: normalized, size: Buffer.byteLength(content, 'utf8') };
+}
+
+export function deleteWorkspaceFile(relPath: string): void {
+  const full = safeWorkspacePath(relPath);
+  const st = statSync(full);
+  if (st.isDirectory()) throw new Error('Chỉ hỗ trợ xóa từng file.');
+  unlinkSync(full);
 }
 
 function isBlockedHost(hostname: string): boolean {

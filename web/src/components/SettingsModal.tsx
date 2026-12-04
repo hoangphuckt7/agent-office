@@ -8,7 +8,7 @@ interface Props {
   onRefresh: () => void;
 }
 
-type Tab = 'providers' | 'departments' | 'agents' | 'skills';
+type Tab = 'profile' | 'providers' | 'departments' | 'agents' | 'skills';
 
 const DEFAULT_URLS: Record<ProviderType, string> = {
   gemini: 'https://generativelanguage.googleapis.com',
@@ -132,6 +132,10 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
   const [tab, setTab] = useState<Tab>('providers');
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // --- Company profile state ---
+  const [officeName, setOfficeName] = useState(state.profile?.office_name ?? 'Văn phòng Trợ lý Agent');
+  const [companyContext, setCompanyContext] = useState(state.profile?.company_context ?? '');
+
   // --- Provider editor state ---
   const [pEditId, setPEditId] = useState<string | null>(state.providers[0]?.id ?? null);
   const [pType, setPType] = useState<ProviderType>('gemini');
@@ -157,6 +161,8 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
   const [aProvId, setAProvId] = useState<string>('');
   const [aModel, setAModel] = useState('');
   const [aLane, setALane] = useState<ResourceLane>('api');
+  const [aTokenLimit, setATokenLimit] = useState<string>('0');
+  const [aFallbackProvId, setAFallbackProvId] = useState<string>('');
   const [aTools, setATools] = useState<string[]>([]);
   const [aSkills, setASkills] = useState<string[]>([]);
   const [aPrompt, setAPrompt] = useState('');
@@ -204,6 +210,8 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
     setAProvId(a.provider_id ?? state.providers[0]?.id ?? '');
     setAModel(a.model);
     setALane(a.default_lane);
+    setATokenLimit(String(a.daily_token_limit ?? 0));
+    setAFallbackProvId(a.fallback_provider_id ?? '');
     try {
       setATools(JSON.parse(a.tools_json || '[]'));
     } catch {
@@ -229,6 +237,17 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
   }, [sEditId, state.skills]);
 
   const show = (ok: boolean, text: string) => setNotice({ ok, text });
+
+  async function saveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.updateProfile({ office_name: officeName, company_context: companyContext });
+      show(true, 'Đã lưu Hồ sơ chung Văn phòng. Mọi nhân viên sẽ tự động áp dụng ở các lượt chạy mới.');
+      onRefresh();
+    } catch (err) {
+      show(false, err instanceof Error ? err.message : String(err));
+    }
+  }
 
   // --- Provider Handlers ---
   function newProvider() {
@@ -365,6 +384,8 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
     setAProvId(state.providers[0]?.id ?? '');
     setAModel('');
     setALane('api');
+    setATokenLimit('0');
+    setAFallbackProvId('');
     setATools([]);
     setASkills([]);
     setAPrompt('');
@@ -397,6 +418,8 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
         provider_id: aProvId || null,
         model: aModel,
         default_lane: aLane,
+        daily_token_limit: Math.max(0, Number(aTokenLimit) || 0),
+        fallback_provider_id: aFallbackProvId || null,
         tools: aTools,
         skills: aSkills,
         system_prompt: aPrompt,
@@ -497,7 +520,8 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
             <div className="flex items-center p-0.5 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs">
               {(
                 [
-                  ['providers', `AI Providers (${state.providers.length})`],
+                  ['profile', 'Hồ sơ chung'],
+                  ['providers', `Providers (${state.providers.length})`],
                   ['departments', `Phòng ban (${state.departments.length})`],
                   ['agents', `Nhân sự (${state.agents.length})`],
                   ['skills', `Skills (${state.skills.length})`],
@@ -545,6 +569,47 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
         )}
 
         {/* Master-Detail Body */}
+        {tab === 'profile' ? (
+          <form onSubmit={saveProfile} className="flex-1 min-h-0 flex flex-col bg-[var(--card)]">
+            <div className="flex-1 min-h-0 overflow-hidden p-5 flex flex-col gap-3.5 max-w-2xl">
+              <div>
+                <h4 className="text-sm font-semibold">Hồ sơ chung Văn phòng (Company Context)</h4>
+                <p className="text-xs text-[var(--muted)] mt-1">
+                  Đoạn bối cảnh này được tự động nạp vào đầu hệ thống của mọi nhân viên (kể cả Điều phối trưởng) khi chạy dự án.
+                </p>
+              </div>
+              <div className="shrink-0">
+                <label className="block text-xs text-[var(--muted)] mb-1.5">Tên Văn phòng / Thương hiệu</label>
+                <input
+                  required
+                  value={officeName}
+                  onChange={(e) => setOfficeName(e.target.value)}
+                  placeholder="VD: Kênh YouTube AI Thực Chiến"
+                  className={inputCls}
+                />
+              </div>
+              <div className="flex-1 min-h-0 flex flex-col">
+                <label className="block text-xs text-[var(--muted)] mb-1.5 shrink-0">
+                  Bối cảnh, đối tượng & quy tắc chung (nên gọn dưới 300–500 từ)
+                </label>
+                <textarea
+                  value={companyContext}
+                  onChange={(e) => setCompanyContext(e.target.value)}
+                  placeholder="VD: Khán giả là người đi làm bận rộn, ưu tiên tiếng Việt tự nhiên, súc tích, không dùng từ sáo rỗng..."
+                  className={`${inputCls} flex-1 min-h-0 leading-relaxed resize-none`}
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--bg)] flex justify-end shrink-0">
+              <button
+                type="submit"
+                className="text-xs px-4 py-1.5 rounded-md bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 cursor-pointer"
+              >
+                Lưu Hồ sơ chung
+              </button>
+            </div>
+          </form>
+        ) : (
         <div className="flex-1 min-h-0 flex overflow-hidden">
           {/* LEFT MASTER LIST */}
           <aside className="w-64 sm:w-72 border-r border-[var(--border)] bg-[var(--bg)] flex flex-col shrink-0 min-h-0">
@@ -912,67 +977,89 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
             {/* TAB 3: AGENT EDITOR */}
             {tab === 'agents' && (
               <form onSubmit={saveAgent} className="flex-1 min-h-0 flex flex-col">
-                <div className="flex-1 overflow-hidden p-5 space-y-3">
-                  <h4 className="text-sm font-semibold">
-                    {aEditId ? `Chỉnh sửa: ${editingAgent?.name ?? ''}` : 'Tuyển nhân sự (Agent) mới'}
-                  </h4>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs text-[var(--muted)] mb-1.5">Tên vị trí</label>
-                      <input
-                        required
-                        value={aName}
-                        onChange={(e) => setAName(e.target.value)}
-                        placeholder="VD: Biên kịch Shorts"
-                        className={inputCls}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-[var(--muted)] mb-1.5">Vai trò ngắn</label>
-                      <input
-                        value={aRole}
-                        onChange={(e) => setARole(e.target.value)}
-                        placeholder="Scriptwriter"
-                        className={inputCls}
-                      />
-                    </div>
+                <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
+                    <h4 className="text-sm font-semibold truncate">
+                      {aEditId ? `Chỉnh sửa: ${editingAgent?.name ?? ''}` : 'Tuyển nhân sự (Agent) mới'}
+                    </h4>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)] text-[var(--muted)] shrink-0">
+                      lane:{aLane}
+                    </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs text-[var(--muted)] mb-1.5">Thuộc phòng ban</label>
-                      <select
-                        value={aDeptId}
-                        onChange={(e) => setADeptId(e.target.value)}
-                        className={inputCls}
-                      >
-                        <option value="">Ban Điều hành (không thuộc phòng)</option>
-                        {state.departments.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name}
-                          </option>
-                        ))}
-                      </select>
+                  {/* 1. Identity & Placement */}
+                  <section className="space-y-3">
+                    <div className="text-[11px] uppercase tracking-wider text-[var(--muted)] font-semibold">
+                      1. Thông tin & Vị trí
                     </div>
-                    <div>
-                      <label className="block text-xs text-[var(--muted)] mb-1.5">Khe tài nguyên mặc định</label>
-                      <select
-                        value={aLane}
-                        onChange={(e) => setALane(e.target.value as ResourceLane)}
-                        className={inputCls}
-                      >
-                        <option value="api">api — Gọi Cloud API</option>
-                        <option value="cpu">cpu — Xử lý CPU nặng</option>
-                        <option value="gpu">gpu — Render / Ollama local</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="pt-1 border-t border-[var(--border)] space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs text-[var(--muted)] mb-1.5">AI Provider</label>
+                        <label className="block text-xs text-[var(--muted)] mb-1">Tên vị trí</label>
+                        <input
+                          required
+                          value={aName}
+                          onChange={(e) => setAName(e.target.value)}
+                          placeholder="VD: Biên kịch Shorts"
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[var(--muted)] mb-1">Vai trò ngắn</label>
+                        <input
+                          value={aRole}
+                          onChange={(e) => setARole(e.target.value)}
+                          placeholder="Scriptwriter"
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[var(--muted)] mb-1">Thuộc phòng ban</label>
+                        <select
+                          value={aDeptId}
+                          onChange={(e) => setADeptId(e.target.value)}
+                          className={inputCls}
+                        >
+                          <option value="">Ban Điều hành (không thuộc phòng)</option>
+                          {state.departments.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[var(--muted)] mb-1">Khe tài nguyên mặc định</label>
+                        <select
+                          value={aLane}
+                          onChange={(e) => setALane(e.target.value as ResourceLane)}
+                          className={inputCls}
+                        >
+                          <option value="api">api — Gọi Cloud API</option>
+                          <option value="cpu">cpu — Xử lý CPU nặng</option>
+                          <option value="gpu">gpu — Render / Ollama local</option>
+                        </select>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* 2. Model & Token Guard */}
+                  <section className="pt-4 border-t border-[var(--border)] space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[11px] uppercase tracking-wider text-[var(--muted)] font-semibold">
+                        2. Mô hình AI & Hạn mức Token
+                      </div>
+                      <button
+                        type="button"
+                        onClick={loadAgentModels}
+                        disabled={aLoadingModels || !aProvId}
+                        className="text-[11px] px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--bg)] text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+                      >
+                        {aLoadingModels ? 'Đang tải...' : 'Tải model từ Provider'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs text-[var(--muted)] mb-1">AI Provider</label>
                         <select
                           value={aProvId}
                           onChange={(e) => {
@@ -988,110 +1075,144 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
                           ))}
                         </select>
                       </div>
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={loadAgentModels}
-                          disabled={aLoadingModels || !aProvId}
-                          className="w-full sm:w-auto text-xs px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+                      <div>
+                        <label className="block text-xs text-[var(--muted)] mb-1">Model (trống = mặc định)</label>
+                        <ModelCombobox
+                          value={aModel}
+                          onChange={setAModel}
+                          models={aModels}
+                          placeholder={aModels.length > 0 ? `Chọn hoặc tìm trong ${aModels.length} model...` : 'gemini-2.5-flash'}
+                          inputCls={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[var(--muted)] mb-1">Trần token / ngày (0 = không giới hạn)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={5000}
+                          value={aTokenLimit}
+                          onChange={(e) => setATokenLimit(e.target.value)}
+                          placeholder="0"
+                          className={`${inputCls} font-mono`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[var(--muted)] mb-1">Provider dự phòng (khi 429 / hết quota)</label>
+                        <select
+                          value={aFallbackProvId}
+                          onChange={(e) => setAFallbackProvId(e.target.value)}
+                          className={inputCls}
                         >
-                          {aLoadingModels ? 'Đang tải...' : 'Tải model từ Provider'}
-                        </button>
+                          <option value="">Không dùng dự phòng</option>
+                          {state.providers.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.default_model})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* 3. Tools & Skills (pill toggles, no nested scrollbox) */}
+                  <section className="pt-4 border-t border-[var(--border)] space-y-3">
+                    <div className="text-[11px] uppercase tracking-wider text-[var(--muted)] font-semibold">
+                      3. Quyền công cụ & Skills trang bị
+                    </div>
+
+                    <div>
+                      <div className="text-xs text-[var(--muted)] mb-1.5">Công cụ (Workspace & Web)</div>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          [
+                            ['fetch_url', 'Đọc trang web', 'Tải và trích xuất nội dung từ URL web'],
+                            ['list_files', 'Xem thư mục', 'Liệt kê file trong thư mục workspace'],
+                            ['read_file', 'Đọc file', 'Đọc nội dung file trong thư mục workspace'],
+                            ['write_file', 'Ghi / Xuất file', 'Lưu nội dung thành file trong thư mục workspace'],
+                          ] as const
+                        ).map(([tid, label, tip]) => {
+                          const on = aTools.includes(tid);
+                          return (
+                            <button
+                              key={tid}
+                              type="button"
+                              title={tip}
+                              onClick={() =>
+                                setATools((prev) =>
+                                  prev.includes(tid) ? prev.filter((x) => x !== tid) : [...prev, tid]
+                                )
+                              }
+                              className={`text-xs px-2.5 py-1 rounded-md border cursor-pointer transition ${
+                                on
+                                  ? 'bg-[var(--bg)] border-[var(--accent)] text-[var(--fg)] font-medium'
+                                  : 'bg-[var(--bg)] border-[var(--border)] text-[var(--muted)] hover:border-[var(--border-hover)]'
+                              }`}
+                            >
+                              {on ? '✓ ' : ''}
+                              {label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
                     <div>
-                      <label className="block text-xs text-[var(--muted)] mb-1.5">Model (để trống = dùng mặc định của Provider)</label>
-                      <ModelCombobox
-                        value={aModel}
-                        onChange={setAModel}
-                        models={aModels}
-                        placeholder={aModels.length > 0 ? `Chọn hoặc tìm trong ${aModels.length} model...` : 'gemini-2.5-flash'}
-                        inputCls={inputCls}
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs text-[var(--muted)] mb-1">Quyền công cụ (Workspace & Web)</label>
-                    <div className="flex flex-wrap gap-2">
-                      {(
-                        [
-                          ['fetch_url', 'Đọc trang web', 'Tải và trích xuất nội dung từ URL web'],
-                          ['list_files', 'Xem thư mục', 'Liệt kê file trong thư mục workspace'],
-                          ['read_file', 'Đọc file', 'Đọc nội dung file trong thư mục workspace'],
-                          ['write_file', 'Ghi / Xuất file', 'Lưu nội dung thành file trong thư mục workspace'],
-                        ] as const
-                      ).map(([tid, label, tip]) => (
-                        <label
-                          key={tid}
-                          title={tip}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[var(--bg)] border border-[var(--border)] text-xs cursor-pointer hover:border-[var(--border-hover)]"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={aTools.includes(tid)}
-                            onChange={() =>
-                              setATools((prev) =>
-                                prev.includes(tid) ? prev.filter((x) => x !== tid) : [...prev, tid]
-                              )
-                            }
-                            className="accent-[var(--accent)]"
-                          />
-                          <span>{label}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-xs text-[var(--muted)]">Skills trang bị ({aSkills.length})</label>
-                      {state.skills.length === 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setTab('skills')}
-                          className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
-                        >
-                          Mở kho Skills để thêm/import →
-                        </button>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-xs text-[var(--muted)]">Skills trang bị ({aSkills.length})</span>
+                        {state.skills.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setTab('skills')}
+                            className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
+                          >
+                            Mở kho Skills để thêm/import →
+                          </button>
+                        )}
+                      </div>
+                      {state.skills.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {state.skills.map((s) => {
+                            const on = aSkills.includes(s.id);
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                title={s.description}
+                                onClick={() =>
+                                  setASkills((prev) =>
+                                    prev.includes(s.id) ? prev.filter((x) => x !== s.id) : [...prev, s.id]
+                                  )
+                                }
+                                className={`text-[11px] font-mono px-2.5 py-1 rounded-md border cursor-pointer transition ${
+                                  on
+                                    ? 'bg-[var(--bg)] border-[var(--accent)] text-[var(--fg)] font-medium'
+                                    : 'bg-[var(--bg)] border-[var(--border)] text-[var(--muted)] hover:border-[var(--border-hover)]'
+                                }`}
+                              >
+                                {on ? '✓ ' : ''}
+                                {s.name}
+                              </button>
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
-                    {state.skills.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 max-h-16 overflow-y-auto p-1.5 rounded-md bg-[var(--bg)] border border-[var(--border)]">
-                        {state.skills.map((s) => (
-                          <label
-                            key={s.id}
-                            title={s.description}
-                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[11px] cursor-pointer hover:border-[var(--border-hover)]"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={aSkills.includes(s.id)}
-                              onChange={() =>
-                                setASkills((prev) =>
-                                  prev.includes(s.id) ? prev.filter((x) => x !== s.id) : [...prev, s.id]
-                                )
-                              }
-                              className="accent-[var(--accent)]"
-                            />
-                            <span>{s.name}</span>
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  </section>
 
-                  <div>
-                    <label className="block text-xs text-[var(--muted)] mb-1">System Prompt (Nhiệm vụ & phong cách làm việc)</label>
+                  {/* 4. System Prompt */}
+                  <section className="pt-4 border-t border-[var(--border)] space-y-2 pb-1">
+                    <div className="text-[11px] uppercase tracking-wider text-[var(--muted)] font-semibold">
+                      4. System Prompt (Nhiệm vụ & Phong cách)
+                    </div>
                     <textarea
-                      rows={2}
+                      rows={5}
                       value={aPrompt}
                       onChange={(e) => setAPrompt(e.target.value)}
                       placeholder="Mô tả cách vị trí này xử lý công việc..."
-                      className={`${inputCls} leading-relaxed resize-none`}
+                      className={`${inputCls} leading-relaxed`}
                     />
-                  </div>
+                  </section>
                 </div>
 
                 <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--bg)] flex items-center justify-between shrink-0">
@@ -1180,6 +1301,7 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
             )}
           </div>
         </div>
+        )}
       </div>
     </div>
   );

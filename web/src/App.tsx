@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api';
+import { ApprovalsModal } from './components/ApprovalsModal';
+import { ChibiOfficeView, type LiveToolActivity } from './components/ChibiOfficeView';
 import { MarkdownView } from './components/MarkdownView';
 import { NewMissionModal } from './components/NewMissionModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -7,7 +9,7 @@ import { TokenChartPopover } from './components/TokenChartPopover';
 import { WorkspaceView } from './components/WorkspaceView';
 import type { MessageDTO, OfficeState, TaskDTO, TaskStatus } from './types';
 
-type ViewMode = 'missions' | 'floor' | 'flow' | 'kanban' | 'workspace';
+type ViewMode = 'studio' | 'missions' | 'floor' | 'flow' | 'kanban' | 'workspace';
 
 const STATUS_META: Record<TaskStatus, { label: string; color: string }> = {
   queued: { label: 'Hàng đợi', color: 'var(--muted)' },
@@ -26,15 +28,18 @@ function statusLabel(t: TaskDTO) {
 
 export default function App() {
   const [state, setState] = useState<OfficeState | null>(null);
-  const [view, setView] = useState<ViewMode>('floor');
+  const [view, setView] = useState<ViewMode>('studio');
   const [missionFilter, setMissionFilter] = useState<string>('all');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageDTO[]>([]);
   const [streamBuf, setStreamBuf] = useState<Record<string, string>>({});
+  const [liveTools, setLiveTools] = useState<Record<string, LiveToolActivity>>({});
   const [feedback, setFeedback] = useState('');
   const [showSettings, setShowSettings] = useState(false);
   const [showNewMission, setShowNewMission] = useState(false);
   const [showTokenChart, setShowTokenChart] = useState(false);
+  const [showApprovals, setShowApprovals] = useState(false);
+  const [focusAgentId, setFocusAgentId] = useState<string | null>(null);
   const [missionStatusFilter, setMissionStatusFilter] = useState<'all' | 'active' | 'done' | 'failed'>('all');
   const [editingMissionId, setEditingMissionId] = useState<string | null>(null);
   const [editMissionTitle, setEditMissionTitle] = useState('');
@@ -80,6 +85,20 @@ export default function App() {
       try {
         const { taskId, chunk } = JSON.parse((ev as MessageEvent).data) as { taskId: string; chunk: string };
         setStreamBuf((prev) => ({ ...prev, [taskId]: (prev[taskId] ?? '') + chunk }));
+      } catch {
+        // ignore
+      }
+    });
+    es.addEventListener('tool_call', (ev) => {
+      try {
+        const { agentId, tool, target } = JSON.parse((ev as MessageEvent).data) as {
+          agentId: string;
+          tool: string;
+          target: string;
+        };
+        if (agentId && tool) {
+          setLiveTools((prev) => ({ ...prev, [agentId]: { tool, target: target || '', ts: Date.now() } }));
+        }
       } catch {
         // ignore
       }
@@ -165,6 +184,7 @@ export default function App() {
         <nav className="flex items-center p-0.5 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs">
           {(
             [
+              ['studio', 'Văn phòng'],
               ['missions', 'Dự án'],
               ['floor', 'Phòng ban'],
               ['flow', 'Luồng dự án'],
@@ -185,6 +205,21 @@ export default function App() {
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={() => setShowApprovals(true)}
+            className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md border cursor-pointer ${
+              reviewCount > 0
+                ? 'bg-[var(--card)] border-[var(--warn)] text-[var(--fg)] font-semibold'
+                : 'bg-[var(--bg)] border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]'
+            }`}
+            title="Tổng hợp công việc cần duyệt"
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ background: reviewCount > 0 ? 'var(--warn)' : 'var(--muted)' }}
+            />
+            Cần duyệt ({reviewCount})
+          </button>
           <button
             onClick={() => setDark((d) => !d)}
             className="text-xs px-2.5 py-1.5 rounded-md bg-[var(--bg)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)] cursor-pointer"
@@ -207,8 +242,18 @@ export default function App() {
         </div>
       </header>
 
-      {/* Sub-bar: Missions Strip + Resource Lanes */}
+      {/* Sub-bar: Missions Strip (hidden in full-office Studio view) + Resource Lanes */}
       <div className="px-4 py-2 bg-[var(--bg)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+        {view === 'studio' ? (
+          <div className="flex items-center gap-2 text-xs text-[var(--muted)]">
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--ok)]" />
+            <span>
+              Toàn văn phòng · <strong className="text-[var(--fg)]">{runningCount}</strong> việc đang chạy ·{' '}
+              <strong className="text-[var(--fg)]">{state.missions.filter((m) => m.status === 'active').length}</strong>{' '}
+              dự án hoạt động
+            </span>
+          </div>
+        ) : (
         <div className="flex items-center gap-1.5 overflow-x-auto min-w-0">
           <span className="text-xs text-[var(--muted)] mr-1 shrink-0">Dự án:</span>
           <button
@@ -245,6 +290,7 @@ export default function App() {
             );
           })}
         </div>
+        )}
 
         {/* Resource Lanes + Token Chart Pill (accessible from all tabs) */}
         <div className="flex items-center gap-3 text-xs font-mono text-[var(--muted)] shrink-0 pl-3 border-l border-[var(--border)]">
@@ -307,7 +353,22 @@ export default function App() {
       )}
 
       {/* Main Split */}
-      {view === 'workspace' ? (
+      {view === 'studio' ? (
+        <ChibiOfficeView
+          state={state}
+          dark={dark}
+          streamBuf={streamBuf}
+          liveTools={liveTools}
+          focusAgentId={focusAgentId}
+          onClearFocusAgent={() => setFocusAgentId(null)}
+          onRefresh={refresh}
+          onOpenApprovals={() => setShowApprovals(true)}
+          onOpenTaskDetail={(taskId) => {
+            setSelectedTaskId(taskId);
+            setView('floor');
+          }}
+        />
+      ) : view === 'workspace' ? (
         <WorkspaceView />
       ) : (
       <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -972,6 +1033,21 @@ export default function App() {
           departments={state.departments}
           onClose={() => setShowNewMission(false)}
           onCreated={() => void refresh()}
+        />
+      )}
+      {showApprovals && (
+        <ApprovalsModal
+          state={state}
+          onClose={() => setShowApprovals(false)}
+          onRefresh={refresh}
+          onSelectAgent={(agentId) => {
+            setView('studio');
+            setFocusAgentId(agentId);
+          }}
+          onSelectTask={(taskId) => {
+            setSelectedTaskId(taskId);
+            setView('floor');
+          }}
         />
       )}
     </div>

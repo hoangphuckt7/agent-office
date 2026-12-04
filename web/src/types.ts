@@ -98,6 +98,13 @@ export interface CompanyProfileDTO {
   company_context: string;
 }
 
+export interface TelegramConfigDTO {
+  chat_id: string;
+  enabled: boolean;
+  has_bot_token: boolean;
+  bot_token_preview: string;
+}
+
 export interface WorkspaceFileDTO {
   path: string;
   size: number;
@@ -121,10 +128,12 @@ export interface CLIQuotaWindowDTO {
   used_percent: number;
   window_minutes: number;
   resets_at: number | null;
+  disabled?: boolean;
 }
 
 export interface CLIQuotaDTO {
   cli: 'codex_cli' | 'agy_cli';
+  id?: string;
   label: string;
   installed: boolean;
   plan_type?: string;
@@ -165,6 +174,7 @@ export interface TokenStatsDTO {
 
 export interface OfficeState {
   profile: CompanyProfileDTO;
+  telegram?: TelegramConfigDTO;
   providers: ProviderDTO[];
   departments: DepartmentDTO[];
   agents: AgentDTO[];

@@ -66,3 +66,8 @@ body {
 *::-webkit-scrollbar-thumb:hover {
   background: var(--muted);
 }
+
+@keyframes chibi-stride {
+  0%, 100% { transform: rotate(-2.5deg); }
+  50% { transform: rotate(2.5deg); }
+}

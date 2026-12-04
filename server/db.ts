@@ -350,6 +350,27 @@ export function createDatabase(dbPath: string) {
       if (p.company_context !== undefined) upsert.run('company_context', p.company_context.trim());
     },
 
+    // --- Telegram Channel Settings ---
+    getTelegramConfig: (): { bot_token: string; chat_id: string; enabled: boolean } => {
+      const rows = db
+        .prepare("SELECT key, value FROM settings WHERE key IN ('telegram_bot_token','telegram_chat_id','telegram_enabled')")
+        .all() as Array<{ key: string; value: string }>;
+      const map = new Map(rows.map((r) => [r.key, r.value]));
+      return {
+        bot_token: map.get('telegram_bot_token') ?? '',
+        chat_id: map.get('telegram_chat_id') ?? '',
+        enabled: map.get('telegram_enabled') === '1',
+      };
+    },
+    setTelegramConfig: (cfg: { bot_token?: string; chat_id?: string; enabled?: boolean }) => {
+      const upsert = db.prepare(
+        `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      );
+      if (cfg.bot_token !== undefined) upsert.run('telegram_bot_token', cfg.bot_token.trim());
+      if (cfg.chat_id !== undefined) upsert.run('telegram_chat_id', cfg.chat_id.trim());
+      if (cfg.enabled !== undefined) upsert.run('telegram_enabled', cfg.enabled ? '1' : '0');
+    },
+
     // --- Missions ---
     listMissions: (): Mission[] =>
       db.prepare('SELECT * FROM missions ORDER BY created_at DESC').all() as unknown as Mission[],

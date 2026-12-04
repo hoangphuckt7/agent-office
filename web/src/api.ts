@@ -60,6 +60,10 @@ export const api = {
 
   updateProfile: (body: Partial<CompanyProfileDTO>) =>
     req<CompanyProfileDTO>('/api/profile', { method: 'PUT', body: JSON.stringify(body) }),
+  updateTelegram: (body: { bot_token?: string; chat_id?: string; enabled?: boolean }) =>
+    req('/api/telegram', { method: 'PUT', body: JSON.stringify(body) }),
+  testTelegram: () =>
+    req<{ ok: boolean; message: string; detected_chat_id?: string }>('/api/telegram/test', { method: 'POST' }),
 
   listWorkspace: () => req<{ files: WorkspaceFileDTO[] }>('/api/workspace'),
   readWorkspaceFile: (path: string) =>

@@ -5,10 +5,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { OfficeDB } from './db.js';
 import { bus } from './events.js';
-import { getCLIQuotas } from './cli-provider.js';
+import { getCLIQuotas, getCLIQuotasFresh } from './cli-provider.js';
 import { getProviderQuotas, listProviderModels, testProviderConnection } from './llm.js';
 import type { OfficeRunner } from './runner.js';
 import { discoverLocalSkills } from './skills-import.js';
+import type { TelegramBridge } from './telegram.js';
 import {
   deleteWorkspaceFile,
   listWorkspaceTree,
@@ -28,13 +29,24 @@ function maskProvider(p: Provider) {
   };
 }
 
-export function createApp(db: OfficeDB, runner: OfficeRunner) {
+function maskTelegram(cfg: { bot_token: string; chat_id: string; enabled: boolean }) {
+  const t = cfg.bot_token ?? '';
+  return {
+    chat_id: cfg.chat_id,
+    enabled: cfg.enabled,
+    has_bot_token: t.length > 0,
+    bot_token_preview: t.length > 10 ? `${t.slice(0, 6)}••••${t.slice(-4)}` : t ? '••••' : '',
+  };
+}
+
+export function createApp(db: OfficeDB, runner: OfficeRunner, telegram?: TelegramBridge) {
   const app = new Hono();
 
   // --- Full Snapshot ---
   app.get('/api/state', (c) => {
     return c.json({
       profile: db.getCompanyProfile(),
+      telegram: maskTelegram(db.getTelegramConfig()),
       providers: db.listProviders().map(maskProvider),
       departments: db.listDepartments(),
       agents: db.listAgents(),
@@ -46,10 +58,11 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
     });
   });
 
-  app.get('/api/tokens', (c) => {
+  app.get('/api/tokens', async (c) => {
     const raw = c.req.query('window');
     const win = raw === '5h' || raw === 'week' ? raw : 'day';
-    return c.json({ ...db.getTokenStatsToday(win), provider_quotas: getProviderQuotas(), cli_quotas: getCLIQuotas() });
+    const cli_quotas = await getCLIQuotasFresh();
+    return c.json({ ...db.getTokenStatsToday(win), provider_quotas: getProviderQuotas(), cli_quotas });
   });
 
   // --- Company Profile ---
@@ -61,6 +74,29 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
     });
     bus.emit('state_changed', { reason: 'profile_updated' });
     return c.json(db.getCompanyProfile());
+  });
+
+  // --- Telegram Channel Config ---
+  app.put('/api/telegram', async (c) => {
+    const body = await c.req.json();
+    const patch: { bot_token?: string; chat_id?: string; enabled?: boolean } = {};
+    if (typeof body.bot_token === 'string' && body.bot_token.trim().length > 0) {
+      patch.bot_token = body.bot_token.trim();
+    }
+    if (body.clear_bot_token === true) patch.bot_token = '';
+    if (typeof body.chat_id === 'string') patch.chat_id = body.chat_id.trim();
+    if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
+
+    db.setTelegramConfig(patch);
+    telegram?.start();
+    bus.emit('state_changed', { reason: 'telegram_updated' });
+    return c.json(maskTelegram(db.getTelegramConfig()));
+  });
+
+  app.post('/api/telegram/test', async (c) => {
+    if (!telegram) return c.json({ ok: false, message: 'Telegram bridge chưa khởi tạo.' }, 500);
+    const res = await telegram.testAndDetect();
+    return c.json(res);
   });
 
   // --- Workspace File Cabinet ---

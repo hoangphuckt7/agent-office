@@ -10,10 +10,12 @@ export interface CLIQuotaWindow {
   used_percent: number;
   window_minutes: number;
   resets_at: number | null; // unix seconds
+  disabled?: boolean;
 }
 
 export interface CLIQuotaInfo {
   cli: 'codex_cli' | 'agy_cli';
+  id: string;
   label: string;
   installed: boolean;
   plan_type?: string;
@@ -300,34 +302,145 @@ export function readCodexQuota(sessionsDir?: string): CLIQuotaInfo | null {
   collectRecentJsonl(dir, 4, files);
   files.sort((a, b) => b.mtime - a.mtime);
 
-  for (const f of files.slice(0, 6)) {
+  let best: { tsMs: number; info: CLIQuotaInfo } | null = null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const normalizeWindow = (w?: CLIQuotaWindow): CLIQuotaWindow | undefined => {
+    if (!w) return undefined;
+    if (w.resets_at && w.resets_at <= nowSec) {
+      return { ...w, used_percent: 0 };
+    }
+    return w;
+  };
+
+  for (const f of files.slice(0, 12)) {
     try {
       const content = readFileSync(f.path, 'utf8');
       const lines = content.split(/\r?\n/);
       for (let i = lines.length - 1; i >= 0; i--) {
         const parsed = parseCodexRateLimitLine(lines[i]);
         if (parsed) {
-          return {
-            cli: 'codex_cli',
-            label: 'Codex CLI',
-            installed: true,
-            plan_type: parsed.plan_type,
-            primary: parsed.primary,
-            secondary: parsed.secondary,
-            updated_at: parsed.timestamp,
-          };
+          const tsMs = parsed.timestamp ? Date.parse(parsed.timestamp) : f.mtime;
+          if (!best || tsMs > best.tsMs) {
+            best = {
+              tsMs,
+              info: {
+                cli: 'codex_cli',
+                id: 'codex_cli',
+                label: 'Codex CLI',
+                installed: true,
+                plan_type: parsed.plan_type,
+                primary: normalizeWindow(parsed.primary),
+                secondary: normalizeWindow(parsed.secondary),
+                updated_at: parsed.timestamp,
+              },
+            };
+          }
+          break; // latest rate_limits inside this file found
         }
       }
     } catch {
       // ignore unreadable file
     }
   }
-  return null;
+  return best?.info ?? null;
+}
+
+export function parseAgyUsageJson(raw: string): CLIQuotaInfo[] {
+  const jsonStart = raw.indexOf('{');
+  if (jsonStart < 0) return [];
+  try {
+    const parsed = JSON.parse(raw.slice(jsonStart)) as {
+      command?: {
+        data?: {
+          groups?: Array<{
+            name?: string;
+            buckets?: Array<{
+              window?: string;
+              remaining_fraction?: number;
+              reset_time?: string;
+              disabled?: boolean;
+            }>;
+          }>;
+        };
+      };
+    };
+    const groups = parsed?.command?.data?.groups ?? [];
+    const nowIso = new Date().toISOString();
+    return groups.map((g, idx) => {
+      const b5h = g.buckets?.find((b) => b.window === '5h');
+      const bWk = g.buckets?.find((b) => b.window === 'weekly');
+      const toWindow = (
+        b: { remaining_fraction?: number; reset_time?: string; disabled?: boolean } | undefined,
+        minutes: number
+      ): CLIQuotaWindow | undefined => {
+        if (!b) return undefined;
+        const rem = typeof b.remaining_fraction === 'number' ? b.remaining_fraction : 1;
+        const used_percent = b.disabled ? 100 : Math.max(0, Math.min(100, Math.round((1 - rem) * 100)));
+        const resets_at = b.reset_time ? Math.floor(Date.parse(b.reset_time) / 1000) : null;
+        return {
+          used_percent,
+          window_minutes: minutes,
+          resets_at: resets_at && Number.isFinite(resets_at) ? resets_at : null,
+          disabled: Boolean(b.disabled),
+        };
+      };
+      return {
+        cli: 'agy_cli',
+        id: `agy_cli_${idx}`,
+        label: `Antigravity · ${g.name ?? 'Models'}`,
+        installed: true,
+        primary: toWindow(b5h, 300),
+        secondary: toWindow(bWk, 10080),
+        updated_at: nowIso,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+let agyCache: { items: CLIQuotaInfo[]; fetchedAt: number } = { items: [], fetchedAt: 0 };
+let agyFetching: Promise<CLIQuotaInfo[]> | null = null;
+
+export async function readAgyQuotas(force = false): Promise<CLIQuotaInfo[]> {
+  const ageMs = Date.now() - agyCache.fetchedAt;
+  if (!force && agyCache.items.length > 0 && ageMs < 60_000) {
+    return agyCache.items;
+  }
+  if (!agyFetching) {
+    agyFetching = runSpawn('agy', ['usage', '--json'], null, 15_000)
+      .then((res) => {
+        const items = parseAgyUsageJson(res.stdout);
+        if (items.length > 0) {
+          agyCache = { items, fetchedAt: Date.now() };
+        }
+        return agyCache.items;
+      })
+      .catch(() => agyCache.items)
+      .finally(() => {
+        agyFetching = null;
+      });
+  }
+  return agyFetching;
 }
 
 export function getCLIQuotas(): CLIQuotaInfo[] {
   const list: CLIQuotaInfo[] = [];
   const codex = readCodexQuota();
   if (codex) list.push(codex);
+  // Trigger background refresh for agy if cache is empty/stale so /api/state stays instant
+  if (Date.now() - agyCache.fetchedAt > 60_000) {
+    void readAgyQuotas();
+  }
+  list.push(...agyCache.items);
+  return list;
+}
+
+export async function getCLIQuotasFresh(): Promise<CLIQuotaInfo[]> {
+  const list: CLIQuotaInfo[] = [];
+  const codex = readCodexQuota();
+  if (codex) list.push(codex);
+  const agy = await readAgyQuotas(false);
+  list.push(...agy);
   return list;
 }

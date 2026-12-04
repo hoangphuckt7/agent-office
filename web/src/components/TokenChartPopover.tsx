@@ -40,11 +40,7 @@ export function TokenChartPopover({
   const [stats, setStats] = useState<TokenStatsDTO>(initialStats);
 
   useEffect(() => {
-    if (win === 'day') {
-      setStats(initialStats);
-    } else {
-      void api.getTokenStats(win).then(setStats).catch(() => {});
-    }
+    void api.getTokenStats(win).then(setStats).catch(() => {});
   }, [win, initialStats]);
 
   const maxUsed = Math.max(1, ...stats.by_agent.map((a) => a.used));
@@ -111,7 +107,7 @@ export function TokenChartPopover({
             {cliQuotas.map((cq) => {
               const barColor = (pct: number) => (pct >= 100 ? 'var(--err)' : pct >= 80 ? 'var(--warn)' : 'var(--ok)');
               return (
-                <div key={cq.cli} className="p-3 rounded-md bg-[var(--bg)] border border-[var(--border)] space-y-2">
+                <div key={cq.id ?? cq.cli} className="p-3 rounded-md bg-[var(--bg)] border border-[var(--border)] space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold">
                       {cq.label}
@@ -131,10 +127,16 @@ export function TokenChartPopover({
                       <div className="flex items-center justify-between text-[11px] gap-2">
                         <span className="text-[var(--muted)]">Phiên {Math.round(cq.primary.window_minutes / 60)} giờ</span>
                         <span className="font-mono truncate">
-                          <strong style={{ color: barColor(cq.primary.used_percent) }}>{Math.round(cq.primary.used_percent)}%</strong>
-                          {cq.primary.resets_at ? (
-                            <span className="text-[var(--muted)]"> · {fmtReset(cq.primary.resets_at)}</span>
-                          ) : null}
+                          {cq.primary.disabled ? (
+                            <span className="text-[var(--err)]">Tạm khóa (hết trần tuần)</span>
+                          ) : (
+                            <>
+                              <strong style={{ color: barColor(cq.primary.used_percent) }}>{Math.round(cq.primary.used_percent)}%</strong>
+                              {cq.primary.resets_at ? (
+                                <span className="text-[var(--muted)]"> · {fmtReset(cq.primary.resets_at)}</span>
+                              ) : null}
+                            </>
+                          )}
                         </span>
                       </div>
                       <div className="h-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] overflow-hidden">

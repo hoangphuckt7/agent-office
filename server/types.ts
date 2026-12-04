@@ -133,6 +133,7 @@ export interface OfficeEvent {
     | 'task_status'
     | 'agent_status'
     | 'handoff'
+    | 'tool_call'
     | 'lanes';
   payload: Record<string, unknown>;
   ts: string;

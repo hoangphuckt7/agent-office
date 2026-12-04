@@ -274,6 +274,12 @@ export class OfficeRunner {
         if (!toolMatch) break;
         const toolName = toolMatch[1].trim() as ToolName;
         const rawArgs = toolMatch[2].split('|');
+        bus.emit('tool_call', {
+          taskId: task.id,
+          agentId: agent.id,
+          tool: toolName,
+          target: (rawArgs[0] || '').trim().slice(0, 80),
+        });
         const toolRes = await runTool(toolName, rawArgs, allowedTools);
         this.db.addMessage({
           task_id: task.id,

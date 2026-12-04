@@ -136,9 +136,13 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
   const [tab, setTab] = useState<Tab>('providers');
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // --- Company profile state ---
+  // --- Company profile & Telegram state ---
   const [officeName, setOfficeName] = useState(state.profile?.office_name ?? 'Văn phòng Trợ lý Agent');
   const [companyContext, setCompanyContext] = useState(state.profile?.company_context ?? '');
+  const [tgToken, setTgToken] = useState('');
+  const [tgChatId, setTgChatId] = useState(state.telegram?.chat_id ?? '');
+  const [tgEnabled, setTgEnabled] = useState(Boolean(state.telegram?.enabled));
+  const [tgTesting, setTgTesting] = useState(false);
 
   // --- Provider editor state ---
   const [pEditId, setPEditId] = useState<string | null>(state.providers[0]?.id ?? null);
@@ -248,10 +252,37 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
     e.preventDefault();
     try {
       await api.updateProfile({ office_name: officeName, company_context: companyContext });
-      show(true, 'Đã lưu Hồ sơ chung Văn phòng. Mọi nhân viên sẽ tự động áp dụng ở các lượt chạy mới.');
+      await api.updateTelegram({
+        bot_token: tgToken || undefined,
+        chat_id: tgChatId,
+        enabled: tgEnabled,
+      });
+      setTgToken('');
+      show(true, 'Đã lưu Hồ sơ chung & cấu hình Telegram Bot.');
       onRefresh();
     } catch (err) {
       show(false, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleTestTelegram() {
+    setTgTesting(true);
+    setNotice(null);
+    try {
+      if (tgToken.trim() || tgChatId.trim() !== (state.telegram?.chat_id ?? '')) {
+        await api.updateTelegram({ bot_token: tgToken || undefined, chat_id: tgChatId, enabled: tgEnabled });
+        setTgToken('');
+      }
+      const res = await api.testTelegram();
+      if (res.detected_chat_id && !tgChatId.trim()) {
+        setTgChatId(res.detected_chat_id);
+      }
+      show(res.ok, res.message);
+      onRefresh();
+    } catch (err) {
+      show(false, err instanceof Error ? err.message : String(err));
+    } finally {
+      setTgTesting(false);
     }
   }
 
@@ -579,41 +610,101 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
         {/* Master-Detail Body */}
         {tab === 'profile' ? (
           <form onSubmit={saveProfile} className="flex-1 min-h-0 flex flex-col bg-[var(--card)]">
-            <div className="flex-1 min-h-0 overflow-hidden p-5 flex flex-col gap-3.5 max-w-2xl">
-              <div>
-                <h4 className="text-sm font-semibold">Hồ sơ chung Văn phòng (Company Context)</h4>
-                <p className="text-xs text-[var(--muted)] mt-1">
-                  Đoạn bối cảnh này được tự động nạp vào đầu hệ thống của mọi nhân viên (kể cả Điều phối trưởng) khi chạy dự án.
-                </p>
-              </div>
-              <div className="shrink-0">
-                <label className="block text-xs text-[var(--muted)] mb-1.5">Tên Văn phòng / Thương hiệu</label>
-                <input
-                  required
-                  value={officeName}
-                  onChange={(e) => setOfficeName(e.target.value)}
-                  placeholder="VD: Kênh YouTube AI Thực Chiến"
-                  className={inputCls}
-                />
-              </div>
-              <div className="flex-1 min-h-0 flex flex-col">
-                <label className="block text-xs text-[var(--muted)] mb-1.5 shrink-0">
-                  Bối cảnh, đối tượng & quy tắc chung (nên gọn dưới 300–500 từ)
-                </label>
-                <textarea
-                  value={companyContext}
-                  onChange={(e) => setCompanyContext(e.target.value)}
-                  placeholder="VD: Khán giả là người đi làm bận rộn, ưu tiên tiếng Việt tự nhiên, súc tích, không dùng từ sáo rỗng..."
-                  className={`${inputCls} flex-1 min-h-0 leading-relaxed resize-none`}
-                />
-              </div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5 max-w-2xl">
+              <section className="space-y-3">
+                <div>
+                  <h4 className="text-sm font-semibold">1. Hồ sơ chung Văn phòng (Company Context)</h4>
+                  <p className="text-xs text-[var(--muted)] mt-0.5">
+                    Tự động nạp vào đầu hệ thống của mọi nhân viên (kể cả Điều phối trưởng) khi chạy dự án.
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-xs text-[var(--muted)] mb-1">Tên Văn phòng / Thương hiệu</label>
+                  <input
+                    required
+                    value={officeName}
+                    onChange={(e) => setOfficeName(e.target.value)}
+                    placeholder="VD: Kênh YouTube AI Thực Chiến"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[var(--muted)] mb-1">
+                    Bối cảnh, đối tượng & quy tắc chung (nên gọn dưới 300–500 từ)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={companyContext}
+                    onChange={(e) => setCompanyContext(e.target.value)}
+                    placeholder="VD: Khán giả là người đi làm bận rộn, ưu tiên tiếng Việt tự nhiên, súc tích..."
+                    className={`${inputCls} leading-relaxed`}
+                  />
+                </div>
+              </section>
+
+              <section className="pt-4 border-t border-[var(--border)] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-semibold">2. Kênh Telegram Bot (Điều khiển từ điện thoại)</h4>
+                    <p className="text-xs text-[var(--muted)] mt-0.5">
+                      Chạy nền bằng long-polling (0 tốn token, không cần mở port VPS). Hỗ trợ /new, /status, /pending & nút Duyệt.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs text-[var(--muted)] cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={tgEnabled}
+                      onChange={(e) => setTgEnabled(e.target.checked)}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>Bật Bot</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs text-[var(--muted)]">Bot Token (@BotFather)</label>
+                      {state.telegram?.has_bot_token && (
+                        <span className="text-[11px] font-mono text-[var(--ok)]">
+                          Đã lưu: {state.telegram.bot_token_preview}
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="password"
+                      value={tgToken}
+                      onChange={(e) => setTgToken(e.target.value)}
+                      placeholder={state.telegram?.has_bot_token ? 'Để trống nếu giữ nguyên token cũ...' : '123456:ABC...'}
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--muted)] mb-1">Chat ID được phép điều khiển</label>
+                    <input
+                      value={tgChatId}
+                      onChange={(e) => setTgChatId(e.target.value)}
+                      placeholder="Nhắn /start cho bot rồi bấm Test để tự lấy"
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                </div>
+              </section>
             </div>
-            <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--bg)] flex justify-end shrink-0">
+            <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--bg)] flex items-center justify-between shrink-0">
+              <button
+                type="button"
+                onClick={handleTestTelegram}
+                disabled={tgTesting}
+                className="text-xs px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+              >
+                {tgTesting ? 'Đang kiểm tra...' : 'Test Telegram / Tự lấy Chat ID'}
+              </button>
               <button
                 type="submit"
                 className="text-xs px-4 py-1.5 rounded-md bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 cursor-pointer"
               >
-                Lưu Hồ sơ chung
+                Lưu Hồ sơ & Kênh kết nối
               </button>
             </div>
           </form>

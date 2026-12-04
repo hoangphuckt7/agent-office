@@ -1,4 +1,4 @@
-export type ProviderType = 'gemini' | 'openai' | 'anthropic' | 'ollama';
+export type ProviderType = 'gemini' | 'openai' | 'anthropic' | 'ollama' | 'codex_cli' | 'agy_cli';
 export type ResourceLane = 'api' | 'cpu' | 'gpu';
 export type AgentStatus = 'idle' | 'working' | 'waiting';
 export type TaskStatus = 'queued' | 'in_progress' | 'review' | 'done' | 'failed';

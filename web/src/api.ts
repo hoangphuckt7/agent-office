@@ -14,7 +14,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getState: () => req<OfficeState>('/api/state'),
-  getTokenStats: (window: 'hour' | 'day' | 'week') => req<TokenStatsDTO>(`/api/tokens?window=${window}`),
+  getTokenStats: (window: '5h' | 'day' | 'week') => req<TokenStatsDTO>(`/api/tokens?window=${window}`),
   getMessages: (taskId: string) => req<MessageDTO[]>(`/api/tasks/${taskId}/messages`),
 
   createMission: (body: { title: string; description?: string; departmentIds?: string[]; requiresApprovalOnFinal?: boolean }) =>

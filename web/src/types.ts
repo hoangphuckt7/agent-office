@@ -1,4 +1,4 @@
-export type ProviderType = 'gemini' | 'openai' | 'anthropic' | 'ollama';
+export type ProviderType = 'gemini' | 'openai' | 'anthropic' | 'ollama' | 'codex_cli' | 'agy_cli';
 export type ResourceLane = 'api' | 'cpu' | 'gpu';
 export type TaskStatus = 'queued' | 'in_progress' | 'review' | 'done' | 'failed';
 
@@ -115,11 +115,28 @@ export interface ProviderQuotaDTO {
   window_label?: string;
 }
 
+export interface CLIQuotaWindowDTO {
+  used_percent: number;
+  window_minutes: number;
+  resets_at: number | null;
+}
+
+export interface CLIQuotaDTO {
+  cli: 'codex_cli' | 'agy_cli';
+  label: string;
+  installed: boolean;
+  plan_type?: string;
+  primary?: CLIQuotaWindowDTO;
+  secondary?: CLIQuotaWindowDTO;
+  updated_at?: string;
+}
+
 export interface TokenStatsDTO {
   total_today: number;
   warn_count: number;
   exceeded_count: number;
   provider_quotas?: Record<string, ProviderQuotaDTO>;
+  cli_quotas?: CLIQuotaDTO[];
   by_agent: Array<{
     agent_id: string;
     name: string;

@@ -84,7 +84,8 @@ export class OfficeRunner {
     // All retries hit 429/quota -> try fallback provider if configured
     if (agent.fallback_provider_id && agent.fallback_provider_id !== primary.id) {
       const fb = this.db.getProvider(agent.fallback_provider_id);
-      if (fb && fb.enabled && (fb.type === 'ollama' || fb.api_key.trim())) {
+      const fbNeedsKey = fb && fb.type !== 'ollama' && fb.type !== 'codex_cli' && fb.type !== 'agy_cli';
+      if (fb && fb.enabled && (!fbNeedsKey || fb.api_key.trim())) {
         this.db.addMessage({
           task_id: task.id,
           agent_id: agent.id,
@@ -437,7 +438,9 @@ export class OfficeRunner {
 
     let plan: PlannedSubtask[] | null = null;
 
-    if (chief && chiefProvider && chiefProvider.enabled && (chiefProvider.type === 'ollama' || chiefProvider.api_key.trim())) {
+    const chiefNoKey =
+      chiefProvider && (chiefProvider.type === 'ollama' || chiefProvider.type === 'codex_cli' || chiefProvider.type === 'agy_cli');
+    if (chief && chiefProvider && chiefProvider.enabled && (chiefNoKey || chiefProvider.api_key.trim())) {
       try {
         const roster = pool
           .map((a) => {

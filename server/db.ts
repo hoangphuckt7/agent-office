@@ -27,7 +27,7 @@ export function createDatabase(dbPath: string) {
 
     CREATE TABLE IF NOT EXISTS providers (
       id TEXT PRIMARY KEY,
-      type TEXT NOT NULL CHECK(type IN ('gemini','openai','anthropic','ollama')),
+      type TEXT NOT NULL CHECK(type IN ('gemini','openai','anthropic','ollama','codex_cli','agy_cli')),
       name TEXT NOT NULL,
       base_url TEXT NOT NULL DEFAULT '',
       api_key TEXT NOT NULL DEFAULT '',
@@ -343,8 +343,10 @@ export function createDatabase(dbPath: string) {
       db.prepare('SELECT * FROM missions WHERE id = ?').get(id) as unknown as Mission | undefined,
     createMission: (m: { title: string; description?: string }): Mission => {
       const id = 'mis_' + randomUUID().slice(0, 8);
-      const countRow = db.prepare('SELECT COUNT(*) as c FROM missions').get() as { c: number };
-      const num = countRow.c + 1;
+      const maxRow = db
+        .prepare("SELECT COALESCE(MAX(CAST(SUBSTR(code, 4) AS INTEGER)), 0) as m FROM missions WHERE code LIKE 'DA-%'")
+        .get() as { m: number };
+      const num = Number(maxRow?.m ?? 0) + 1;
       const code = `DA-${String(num).padStart(2, '0')}`;
       const palette = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4'];
       const color = palette[(num - 1) % palette.length];
@@ -490,10 +492,10 @@ export function createDatabase(dbPath: string) {
         .get(agentId, todayPrefix) as { total: number };
       return Number(row?.total ?? 0);
     },
-    getTokenStatsToday: (window: 'hour' | 'day' | 'week' = 'day'): TokenStats => {
+    getTokenStatsToday: (window: '5h' | 'day' | 'week' = 'day'): TokenStats => {
       const since =
-        window === 'hour'
-          ? new Date(Date.now() - 3_600_000).toISOString()
+        window === '5h'
+          ? new Date(Date.now() - 5 * 3_600_000).toISOString()
           : window === 'week'
             ? new Date(Date.now() - 7 * 86_400_000).toISOString()
             : new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z';
@@ -589,6 +591,32 @@ export function createDatabase(dbPath: string) {
 export type OfficeDB = ReturnType<typeof createDatabase>;
 
 function migrateSchema(db: DatabaseSync) {
+  // Migrate providers CHECK constraint to allow codex_cli and agy_cli
+  const provSql = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'providers'")
+    .get() as { sql?: string } | undefined;
+  if (provSql?.sql && !provSql.sql.includes('codex_cli')) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      BEGIN TRANSACTION;
+      CREATE TABLE providers_new (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL CHECK(type IN ('gemini','openai','anthropic','ollama','codex_cli','agy_cli')),
+        name TEXT NOT NULL,
+        base_url TEXT NOT NULL DEFAULT '',
+        api_key TEXT NOT NULL DEFAULT '',
+        default_model TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO providers_new SELECT * FROM providers;
+      DROP TABLE providers;
+      ALTER TABLE providers_new RENAME TO providers;
+      COMMIT;
+      PRAGMA foreign_keys = ON;
+    `);
+  }
+
   const cols = db.prepare('PRAGMA table_info(agents)').all() as Array<{ name: string }>;
   if (!cols.some((c) => c.name === 'tools_json')) {
     db.exec("ALTER TABLE agents ADD COLUMN tools_json TEXT NOT NULL DEFAULT '[]'");

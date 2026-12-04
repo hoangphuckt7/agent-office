@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { OfficeDB } from './db.js';
 import { bus } from './events.js';
+import { getCLIQuotas } from './cli-provider.js';
 import { getProviderQuotas, listProviderModels, testProviderConnection } from './llm.js';
 import type { OfficeRunner } from './runner.js';
 import { discoverLocalSkills } from './skills-import.js';
@@ -41,14 +42,14 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
       missions: db.listMissions(),
       tasks: db.listTasks(),
       lanes: runner.lanes.stats(),
-      token_stats: { ...db.getTokenStatsToday('day'), provider_quotas: getProviderQuotas() },
+      token_stats: { ...db.getTokenStatsToday('day'), provider_quotas: getProviderQuotas(), cli_quotas: getCLIQuotas() },
     });
   });
 
   app.get('/api/tokens', (c) => {
     const raw = c.req.query('window');
-    const win = raw === 'hour' || raw === 'week' ? raw : 'day';
-    return c.json({ ...db.getTokenStatsToday(win), provider_quotas: getProviderQuotas() });
+    const win = raw === '5h' || raw === 'week' ? raw : 'day';
+    return c.json({ ...db.getTokenStatsToday(win), provider_quotas: getProviderQuotas(), cli_quotas: getCLIQuotas() });
   });
 
   // --- Company Profile ---
@@ -137,7 +138,8 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
   // --- Providers CRUD ---
   app.post('/api/providers', async (c) => {
     const body = await c.req.json();
-    if (!body.name || !body.type || !body.default_model) {
+    const isCli = body.type === 'codex_cli' || body.type === 'agy_cli';
+    if (!body.name || !body.type || (!isCli && !body.default_model)) {
       return c.json({ error: 'Thiếu name, type hoặc default_model' }, 400);
     }
     const created = db.createProvider({

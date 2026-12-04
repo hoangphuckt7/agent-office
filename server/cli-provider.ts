@@ -1,0 +1,299 @@
+import { spawn } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { LLMMessage, LLMResult } from './llm.js';
+
+export interface CLIQuotaWindow {
+  used_percent: number;
+  window_minutes: number;
+  resets_at: number | null; // unix seconds
+}
+
+export interface CLIQuotaInfo {
+  cli: 'codex_cli' | 'agy_cli';
+  label: string;
+  installed: boolean;
+  plan_type?: string;
+  primary?: CLIQuotaWindow; // e.g. 300 min (5h)
+  secondary?: CLIQuotaWindow; // e.g. 10080 min (7d)
+  updated_at?: string;
+  note?: string;
+}
+
+const CODEX_MODELS = [
+  'gpt-5.3-codex',
+  'gpt-5.2-codex',
+  'gpt-5.1-codex',
+  'gpt-5.1-codex-mini',
+  'gpt-5-codex',
+  'o3',
+  'gpt-4.1',
+];
+
+const AGY_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.5-pro',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'claude-sonnet-4-5',
+];
+
+function buildPromptText(messages: LLMMessage[]): string {
+  const sys = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+  const turns = messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => `${m.role === 'assistant' ? 'Trợ lý' : 'Yêu cầu'}:\n${m.content}`)
+    .join('\n\n');
+  return sys ? `${sys}\n\n---\n\n${turns}` : turns;
+}
+
+function runSpawn(
+  bin: string,
+  args: string[],
+  stdinText: string | null,
+  timeoutMs: number,
+  onChunk?: (chunk: string) => void
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      shell: false,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        child.kill();
+        reject(new Error(`CLI "${bin}" quá thời gian (${Math.round(timeoutMs / 1000)}s).`));
+      }
+    }, timeoutMs);
+
+    child.stdout.on('data', (buf: Buffer) => {
+      const s = buf.toString('utf8');
+      stdout += s;
+      onChunk?.(s);
+    });
+    child.stderr.on('data', (buf: Buffer) => {
+      stderr += buf.toString('utf8');
+    });
+
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Không chạy được "${bin}": ${err.message}`));
+      }
+    });
+
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        resolve({ code: code ?? 1, stdout, stderr });
+      }
+    });
+
+    if (stdinText !== null) {
+      child.stdin.write(stdinText);
+    }
+    child.stdin.end();
+  });
+}
+
+export async function callCodexCLI(
+  model: string,
+  messages: LLMMessage[],
+  timeoutMs = 120_000,
+  onChunk?: (chunk: string) => void
+): Promise<LLMResult> {
+  const prompt = buildPromptText(messages);
+  const outFile = join(tmpdir(), `ao-codex-${randomUUID().slice(0, 8)}.txt`);
+  const args = ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-o', outFile];
+  if (model.trim()) args.push('-m', model.trim());
+  args.push('-');
+
+  try {
+    const res = await runSpawn('codex', args, prompt, timeoutMs);
+    let text = '';
+    if (existsSync(outFile)) {
+      text = readFileSync(outFile, 'utf8').trim();
+    }
+    if (!text) text = res.stdout.trim();
+
+    if (res.code !== 0 && !text) {
+      throw new Error(`Codex CLI lỗi (${res.code}): ${(res.stderr || res.stdout).slice(0, 300)}`);
+    }
+    if (text) onChunk?.(text);
+    return { text, tokensUsed: Math.max(1, Math.ceil((prompt.length + text.length) / 4)) };
+  } finally {
+    try {
+      if (existsSync(outFile)) unlinkSync(outFile);
+    } catch {
+      // ignore temp cleanup error
+    }
+  }
+}
+
+export async function callAgyCLI(
+  model: string,
+  messages: LLMMessage[],
+  timeoutMs = 120_000,
+  onChunk?: (chunk: string) => void
+): Promise<LLMResult> {
+  const prompt = buildPromptText(messages);
+  const args = ['--print', '--output-format', 'text', '--disable-slash-commands'];
+  if (model.trim()) args.push('--model', model.trim());
+  args.push(prompt);
+
+  const res = await runSpawn('agy', args, null, timeoutMs, onChunk);
+  const text = res.stdout.trim();
+  if (res.code !== 0 && !text) {
+    throw new Error(`Antigravity CLI lỗi (${res.code}): ${(res.stderr || res.stdout).slice(0, 300)}`);
+  }
+  return { text, tokensUsed: Math.max(1, Math.ceil((prompt.length + text.length) / 4)) };
+}
+
+export async function testCLIConnection(type: 'codex_cli' | 'agy_cli'): Promise<{ ok: boolean; message: string }> {
+  const bin = type === 'codex_cli' ? 'codex' : 'agy';
+  try {
+    const res = await runSpawn(bin, ['--version'], null, 8000);
+    const out = (res.stdout || res.stderr).trim().split(/\r?\n/)[0] ?? '';
+    if (res.code === 0) {
+      return { ok: true, message: `Tìm thấy ${bin}: ${out || 'OK'}` };
+    }
+    return { ok: false, message: `${bin} thoát mã ${res.code}: ${out.slice(0, 120)}` };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export function listCLIModels(type: 'codex_cli' | 'agy_cli'): string[] {
+  if (type === 'agy_cli') return [...AGY_MODELS];
+  const models = [...CODEX_MODELS];
+  try {
+    const cfgPath = join(homedir(), '.codex', 'config.toml');
+    if (existsSync(cfgPath)) {
+      const cfg = readFileSync(cfgPath, 'utf8');
+      const m = cfg.match(/^\s*model\s*=\s*"([^"]+)"/m);
+      if (m && m[1] && !models.includes(m[1])) models.unshift(m[1]);
+    }
+  } catch {
+    // ignore
+  }
+  return models;
+}
+
+export function parseCodexRateLimitLine(line: string): {
+  plan_type?: string;
+  primary?: CLIQuotaWindow;
+  secondary?: CLIQuotaWindow;
+  timestamp?: string;
+} | null {
+  if (!line.includes('rate_limits')) return null;
+  try {
+    const obj = JSON.parse(line) as {
+      timestamp?: string;
+      payload?: {
+        rate_limits?: {
+          plan_type?: string;
+          primary?: { used_percent?: number; window_minutes?: number; resets_at?: number };
+          secondary?: { used_percent?: number; window_minutes?: number; resets_at?: number };
+        };
+      };
+    };
+    const rl = obj?.payload?.rate_limits;
+    if (!rl || (!rl.primary && !rl.secondary)) return null;
+    return {
+      timestamp: obj.timestamp,
+      plan_type: rl.plan_type,
+      primary:
+        rl.primary && typeof rl.primary.used_percent === 'number'
+          ? {
+              used_percent: rl.primary.used_percent,
+              window_minutes: rl.primary.window_minutes ?? 300,
+              resets_at: typeof rl.primary.resets_at === 'number' ? rl.primary.resets_at : null,
+            }
+          : undefined,
+      secondary:
+        rl.secondary && typeof rl.secondary.used_percent === 'number'
+          ? {
+              used_percent: rl.secondary.used_percent,
+              window_minutes: rl.secondary.window_minutes ?? 10080,
+              resets_at: typeof rl.secondary.resets_at === 'number' ? rl.secondary.resets_at : null,
+            }
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function collectRecentJsonl(root: string, depth: number, out: Array<{ path: string; mtime: number }>) {
+  if (depth < 0 || !existsSync(root)) return;
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entries) {
+    const full = join(root, e.name);
+    if (e.isDirectory()) {
+      collectRecentJsonl(full, depth - 1, out);
+    } else if (e.isFile() && e.name.endsWith('.jsonl')) {
+      try {
+        out.push({ path: full, mtime: statSync(full).mtimeMs });
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export function readCodexQuota(sessionsDir?: string): CLIQuotaInfo | null {
+  const dir = sessionsDir ?? join(homedir(), '.codex', 'sessions');
+  if (!existsSync(dir)) return null;
+
+  const files: Array<{ path: string; mtime: number }> = [];
+  collectRecentJsonl(dir, 4, files);
+  files.sort((a, b) => b.mtime - a.mtime);
+
+  for (const f of files.slice(0, 6)) {
+    try {
+      const content = readFileSync(f.path, 'utf8');
+      const lines = content.split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const parsed = parseCodexRateLimitLine(lines[i]);
+        if (parsed) {
+          return {
+            cli: 'codex_cli',
+            label: 'Codex CLI',
+            installed: true,
+            plan_type: parsed.plan_type,
+            primary: parsed.primary,
+            secondary: parsed.secondary,
+            updated_at: parsed.timestamp,
+          };
+        }
+      }
+    } catch {
+      // ignore unreadable file
+    }
+  }
+  return null;
+}
+
+export function getCLIQuotas(): CLIQuotaInfo[] {
+  const list: CLIQuotaInfo[] = [];
+  const codex = readCodexQuota();
+  if (codex) list.push(codex);
+  return list;
+}

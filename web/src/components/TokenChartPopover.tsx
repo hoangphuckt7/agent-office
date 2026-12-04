@@ -8,6 +8,23 @@ function fmtTok(n: number): string {
   return String(n);
 }
 
+function fmtReset(unixSeconds: number | null): string {
+  if (!unixSeconds) return '';
+  const targetMs = unixSeconds * 1000;
+  const diffMs = targetMs - Date.now();
+  const d = new Date(targetMs);
+  const hhmm = d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+  if (diffMs <= 0) return 'Đã reset';
+  const totalMin = Math.round(diffMs / 60_000);
+  if (totalMin < 60 * 24) {
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return `Reset sau ${h > 0 ? `${h}g ` : ''}${m}p (${hhmm})`;
+  }
+  const days = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+  return `Reset ${days[d.getDay()]} ${hhmm}`;
+}
+
 const PROV_COLORS = ['#3b82f6', '#f59e0b', '#10b981', '#8b5cf6', '#ec4899'];
 
 export function TokenChartPopover({
@@ -19,7 +36,7 @@ export function TokenChartPopover({
   providers: ProviderDTO[];
   onClose: () => void;
 }) {
-  const [win, setWin] = useState<'hour' | 'day' | 'week'>('day');
+  const [win, setWin] = useState<'5h' | 'day' | 'week'>('day');
   const [stats, setStats] = useState<TokenStatsDTO>(initialStats);
 
   useEffect(() => {
@@ -32,14 +49,15 @@ export function TokenChartPopover({
 
   const maxUsed = Math.max(1, ...stats.by_agent.map((a) => a.used));
   const quotaList = Object.values(stats.provider_quotas ?? {});
-  const winLabel = win === 'hour' ? '1 giờ qua' : win === 'week' ? '7 ngày qua' : 'hôm nay';
+  const cliQuotas = stats.cli_quotas ?? [];
+  const winLabel = win === '5h' ? '5 giờ qua' : win === 'week' ? '7 ngày qua' : 'hôm nay';
 
   return (
-    <div className="fixed right-4 top-24 w-[400px] max-w-[calc(100vw-2rem)] rounded-lg bg-[var(--card)] border border-[var(--border)] shadow-2xl z-40 overflow-hidden">
+    <div className="fixed right-4 top-24 w-[410px] max-w-[calc(100vw-2rem)] rounded-lg bg-[var(--card)] border border-[var(--border)] shadow-2xl z-40 overflow-hidden">
       <div className="px-4 py-3 border-b border-[var(--border)] space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-xs font-semibold">Biểu đồ Token ({winLabel})</div>
+            <div className="text-xs font-semibold">Hạn mức & Biểu đồ Token ({winLabel})</div>
             <div className="text-[11px] text-[var(--muted)] truncate">
               {stats.exceeded_count > 0 || stats.warn_count > 0
                 ? `${stats.warn_count} cảnh báo ≥80% · ${stats.exceeded_count} chạm trần 100%`
@@ -58,11 +76,11 @@ export function TokenChartPopover({
           </div>
         </div>
 
-        {/* Window Switcher: 1h / Today / 7d */}
+        {/* Window Switcher: 5h / Today / 7d */}
         <div className="flex items-center gap-1 text-[11px]">
           {(
             [
-              ['hour', '1 giờ'],
+              ['5h', '5 giờ'],
               ['day', 'Hôm nay'],
               ['week', '7 ngày'],
             ] as const
@@ -83,7 +101,77 @@ export function TokenChartPopover({
       </div>
 
       <div className="p-4 space-y-4 text-xs max-h-[68vh] overflow-y-auto">
-        {/* 0. Live Quota / Credit Headers from Gateway (9Router / OpenAI / Anthropic) */}
+        {/* 0A. Live Subscription / CLI Quotas (5h & Weekly % + Reset Timers) */}
+        {cliQuotas.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[var(--muted)] font-medium">
+              <span>Hạn mức Gói Thuê bao (CLI)</span>
+              <span>% đã dùng · Reset</span>
+            </div>
+            {cliQuotas.map((cq) => {
+              const barColor = (pct: number) => (pct >= 100 ? 'var(--err)' : pct >= 80 ? 'var(--warn)' : 'var(--ok)');
+              return (
+                <div key={cq.cli} className="p-3 rounded-md bg-[var(--bg)] border border-[var(--border)] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">
+                      {cq.label}
+                      {cq.plan_type ? (
+                        <span className="ml-1.5 text-[10px] font-mono font-normal text-[var(--muted)] uppercase">
+                          ({cq.plan_type})
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="text-[10px] text-[var(--muted)]">
+                      {cq.updated_at ? new Date(cq.updated_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : ''}
+                    </span>
+                  </div>
+
+                  {cq.primary && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] gap-2">
+                        <span className="text-[var(--muted)]">Phiên {Math.round(cq.primary.window_minutes / 60)} giờ</span>
+                        <span className="font-mono truncate">
+                          <strong style={{ color: barColor(cq.primary.used_percent) }}>{Math.round(cq.primary.used_percent)}%</strong>
+                          {cq.primary.resets_at ? (
+                            <span className="text-[var(--muted)]"> · {fmtReset(cq.primary.resets_at)}</span>
+                          ) : null}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${Math.min(100, cq.primary.used_percent)}%`, background: barColor(cq.primary.used_percent) }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {cq.secondary && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] gap-2">
+                        <span className="text-[var(--muted)]">Trần tuần (7 ngày)</span>
+                        <span className="font-mono truncate">
+                          <strong style={{ color: barColor(cq.secondary.used_percent) }}>{Math.round(cq.secondary.used_percent)}%</strong>
+                          {cq.secondary.resets_at ? (
+                            <span className="text-[var(--muted)]"> · {fmtReset(cq.secondary.resets_at)}</span>
+                          ) : null}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${Math.min(100, cq.secondary.used_percent)}%`, background: barColor(cq.secondary.used_percent) }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 0B. Live Quota / Credit Headers from Gateway (9Router / OpenAI / Anthropic) */}
         {quotaList.length > 0 && (
           <div className="p-2.5 rounded-md bg-[var(--bg)] border border-[var(--border)] space-y-1.5">
             <div className="text-[11px] uppercase tracking-wider text-[var(--muted)] font-medium">

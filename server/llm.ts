@@ -1,4 +1,5 @@
 import type { Provider } from './types.js';
+import { callAgyCLI, callCodexCLI, listCLIModels, testCLIConnection } from './cli-provider.js';
 
 export interface LLMMessage {
   role: 'system' | 'user' | 'assistant';
@@ -92,12 +93,19 @@ export async function callLLM(opts: LLMCallOptions): Promise<LLMResult> {
   if (!provider.enabled) {
     throw new Error(`Provider "${provider.name}" đang bị tắt.`);
   }
-  if (provider.type !== 'ollama' && !provider.api_key.trim()) {
+  const noKeyTypes = provider.type === 'ollama' || provider.type === 'codex_cli' || provider.type === 'agy_cli';
+  if (!noKeyTypes && !provider.api_key.trim()) {
     throw new Error(`Chưa nhập API key cho provider "${provider.name}". Mở mục Cấu hình để nhập API key.`);
   }
 
   const chosenModel = model || provider.default_model;
 
+  if (provider.type === 'codex_cli') {
+    return callCodexCLI(chosenModel, messages, timeoutMs, onChunk);
+  }
+  if (provider.type === 'agy_cli') {
+    return callAgyCLI(chosenModel, messages, timeoutMs, onChunk);
+  }
   if (provider.type === 'gemini') {
     return callGemini(provider, chosenModel, messages, signal, onChunk);
   }
@@ -325,6 +333,9 @@ async function readSSELines(res: Response, onData: (data: string) => void) {
 }
 
 export async function listProviderModels(provider: Pick<Provider, 'type' | 'base_url' | 'api_key'>): Promise<string[]> {
+  if (provider.type === 'codex_cli' || provider.type === 'agy_cli') {
+    return listCLIModels(provider.type);
+  }
   const signal = AbortSignal.timeout(15_000);
 
   if (provider.type === 'ollama') {
@@ -388,6 +399,9 @@ export async function listProviderModels(provider: Pick<Provider, 'type' | 'base
 
 export async function testProviderConnection(provider: Provider): Promise<{ ok: boolean; message: string }> {
   try {
+    if (provider.type === 'codex_cli' || provider.type === 'agy_cli') {
+      return await testCLIConnection(provider.type);
+    }
     if (provider.type === 'ollama') {
       const base = cleanBaseUrl(provider.base_url, 'http://127.0.0.1:11434');
       const res = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(5000) });

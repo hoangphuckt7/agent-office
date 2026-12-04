@@ -15,6 +15,8 @@ const DEFAULT_URLS: Record<ProviderType, string> = {
   openai: 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com',
   ollama: 'http://127.0.0.1:11434',
+  codex_cli: '',
+  agy_cli: '',
 };
 
 const DEFAULT_MODELS: Record<ProviderType, string> = {
@@ -22,6 +24,8 @@ const DEFAULT_MODELS: Record<ProviderType, string> = {
   openai: 'gpt-4o-mini',
   anthropic: 'claude-3-5-sonnet-latest',
   ollama: 'qwen2.5:7b',
+  codex_cli: 'gpt-5.3-codex',
+  agy_cli: 'gemini-3.5-flash-lite',
 };
 
 function ModelCombobox({
@@ -818,10 +822,12 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
                         }}
                         className={inputCls}
                       >
-                        <option value="gemini">Google Gemini</option>
+                        <option value="gemini">Google Gemini API</option>
                         <option value="openai">OpenAI / Compatible</option>
-                        <option value="anthropic">Anthropic Claude</option>
+                        <option value="anthropic">Anthropic Claude API</option>
                         <option value="ollama">Ollama Local</option>
+                        <option value="codex_cli">Codex CLI (gói thuê bao)</option>
+                        <option value="agy_cli">Antigravity CLI — agy (gói thuê bao)</option>
                       </select>
                     </div>
                     <div>
@@ -830,60 +836,81 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
                         required
                         value={pName}
                         onChange={(e) => setPName(e.target.value)}
-                        placeholder="VD: Gemini cá nhân"
+                        placeholder={
+                          pType === 'codex_cli'
+                            ? 'VD: Codex (Gói thuê bao)'
+                            : pType === 'agy_cli'
+                              ? 'VD: Antigravity (Google AI)'
+                              : 'VD: Gemini cá nhân'
+                        }
                         className={inputCls}
                       />
                     </div>
                   </div>
 
-                  {/* Step 2: Base URL */}
-                  <div>
-                    <label className="block text-xs text-[var(--muted)] mb-1.5">2. Base URL</label>
-                    <input
-                      value={pBaseUrl}
-                      onChange={(e) => setPBaseUrl(e.target.value)}
-                      placeholder={DEFAULT_URLS[pType]}
-                      className={`${inputCls} font-mono`}
-                    />
-                  </div>
-
-                  {/* Step 3: API Key */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-xs text-[var(--muted)]">
-                        3. API Key {pType === 'ollama' ? '(không cần cho Ollama local)' : ''}
-                      </label>
-                      {editingProvider?.has_api_key && (
-                        <span className="text-[11px] font-mono text-[var(--ok)]">
-                          Đã lưu: {editingProvider.api_key_preview}
-                        </span>
-                      )}
+                  {pType === 'codex_cli' || pType === 'agy_cli' ? (
+                    <div className="p-3 rounded-md bg-[var(--bg)] border border-[var(--border)] text-[11px] text-[var(--muted)] leading-relaxed">
+                      <strong className="text-[var(--fg)]">Chế độ Local CLI:</strong> Dùng trực tiếp phiên đăng nhập chính chủ của{' '}
+                      <code className="font-mono">{pType === 'codex_cli' ? 'codex' : 'agy'}</code> trên máy bạn — không cần nhập Base URL hay API Key.
+                      {pType === 'codex_cli' ? ' Hạn mức % 5 giờ & tuần sẽ tự động đồng bộ vào Biểu đồ Token.' : ''}
                     </div>
-                    <input
-                      type="password"
-                      value={pApiKey}
-                      onChange={(e) => setPApiKey(e.target.value)}
-                      placeholder={editingProvider?.has_api_key ? 'Để trống nếu giữ nguyên key đã lưu...' : 'Nhập API key...'}
-                      className={`${inputCls} font-mono`}
-                    />
-                  </div>
+                  ) : (
+                    <>
+                      {/* Step 2: Base URL */}
+                      <div>
+                        <label className="block text-xs text-[var(--muted)] mb-1.5">2. Base URL</label>
+                        <input
+                          value={pBaseUrl}
+                          onChange={(e) => setPBaseUrl(e.target.value)}
+                          placeholder={DEFAULT_URLS[pType]}
+                          className={`${inputCls} font-mono`}
+                        />
+                      </div>
+
+                      {/* Step 3: API Key */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="text-xs text-[var(--muted)]">
+                            3. API Key {pType === 'ollama' ? '(không cần cho Ollama local)' : ''}
+                          </label>
+                          {editingProvider?.has_api_key && (
+                            <span className="text-[11px] font-mono text-[var(--ok)]">
+                              Đã lưu: {editingProvider.api_key_preview}
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          type="password"
+                          value={pApiKey}
+                          onChange={(e) => setPApiKey(e.target.value)}
+                          placeholder={editingProvider?.has_api_key ? 'Để trống nếu giữ nguyên key đã lưu...' : 'Nhập API key...'}
+                          className={`${inputCls} font-mono`}
+                        />
+                      </div>
+                    </>
+                  )}
 
                   {/* Step 4: Load & Choose Model */}
                   <div className="pt-1 border-t border-[var(--border)] space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs text-[var(--muted)]">4. Model mặc định</label>
+                      <label className="text-xs text-[var(--muted)]">
+                        {pType === 'codex_cli' || pType === 'agy_cli'
+                          ? '2. Model tùy chọn (để trống = mặc định của CLI)'
+                          : '4. Model mặc định'}
+                      </label>
                       <button
                         type="button"
                         onClick={loadProviderModels}
                         disabled={pLoadingModels}
-                        className="text-xs px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--bg)] text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+                        className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--bg)] text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
                       >
-                        {pLoadingModels ? 'Đang tải...' : 'Tải danh sách model'}
+                        <span>↻</span>
+                        <span>{pLoadingModels ? 'Đang tải...' : 'Tải danh sách model'}</span>
                       </button>
                     </div>
 
                     <ModelCombobox
-                      required
+                      required={pType !== 'codex_cli' && pType !== 'agy_cli'}
                       value={pModel}
                       onChange={setPModel}
                       models={pModels}

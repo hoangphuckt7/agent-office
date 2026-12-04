@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import type { OfficeState, ProviderType, ResourceLane } from '../types';
+import type { OfficeState, ProviderType, ReasoningEffort, ResourceLane } from '../types';
 
 interface Props {
   state: OfficeState;
@@ -164,6 +164,7 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
   const [aDeptId, setADeptId] = useState<string>('');
   const [aProvId, setAProvId] = useState<string>('');
   const [aModel, setAModel] = useState('');
+  const [aEffort, setAEffort] = useState<ReasoningEffort>('default');
   const [aLane, setALane] = useState<ResourceLane>('api');
   const [aTokenLimit, setATokenLimit] = useState<string>('0');
   const [aFallbackProvId, setAFallbackProvId] = useState<string>('');
@@ -213,6 +214,7 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
     setADeptId(a.department_id ?? '');
     setAProvId(a.provider_id ?? state.providers[0]?.id ?? '');
     setAModel(a.model);
+    setAEffort(a.reasoning_effort ?? 'default');
     setALane(a.default_lane);
     setATokenLimit(String(a.daily_token_limit ?? 0));
     setAFallbackProvId(a.fallback_provider_id ?? '');
@@ -387,6 +389,7 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
     setADeptId(state.departments[0]?.id ?? '');
     setAProvId(state.providers[0]?.id ?? '');
     setAModel('');
+    setAEffort('default');
     setALane('api');
     setATokenLimit('0');
     setAFallbackProvId('');
@@ -421,6 +424,7 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
         department_id: aDeptId || null,
         provider_id: aProvId || null,
         model: aModel,
+        reasoning_effort: aEffort,
         default_lane: aLane,
         daily_token_limit: Math.max(0, Number(aTokenLimit) || 0),
         fallback_provider_id: aFallbackProvId || null,
@@ -1113,6 +1117,19 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
                         />
                       </div>
                       <div>
+                        <label className="block text-xs text-[var(--muted)] mb-1">Mức độ suy luận (Reasoning Effort)</label>
+                        <select
+                          value={aEffort}
+                          onChange={(e) => setAEffort(e.target.value as ReasoningEffort)}
+                          className={inputCls}
+                        >
+                          <option value="default">Mặc định theo model</option>
+                          <option value="low">Thấp — Nhanh, tiết kiệm token</option>
+                          <option value="medium">Trung bình — Cân bằng</option>
+                          <option value="high">Cao — Suy luận sâu</option>
+                        </select>
+                      </div>
+                      <div>
                         <label className="block text-xs text-[var(--muted)] mb-1">Trần token / ngày (0 = không giới hạn)</label>
                         <input
                           type="number"
@@ -1124,7 +1141,7 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
                           className={`${inputCls} font-mono`}
                         />
                       </div>
-                      <div>
+                      <div className="sm:col-span-2">
                         <label className="block text-xs text-[var(--muted)] mb-1">Provider dự phòng (khi 429 / hết quota)</label>
                         <select
                           value={aFallbackProvId}
@@ -1134,7 +1151,7 @@ export function SettingsModal({ state, onClose, onRefresh }: Props) {
                           <option value="">Không dùng dự phòng</option>
                           {state.providers.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.name} ({p.default_model})
+                              {p.name} ({p.default_model || p.type})
                             </option>
                           ))}
                         </select>

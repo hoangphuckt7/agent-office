@@ -1,5 +1,6 @@
 export type ProviderType = 'gemini' | 'openai' | 'anthropic' | 'ollama' | 'codex_cli' | 'agy_cli';
 export type ResourceLane = 'api' | 'cpu' | 'gpu';
+export type ReasoningEffort = 'default' | 'low' | 'medium' | 'high';
 export type AgentStatus = 'idle' | 'working' | 'waiting';
 export type TaskStatus = 'queued' | 'in_progress' | 'review' | 'done' | 'failed';
 export type MissionStatus = 'active' | 'done' | 'failed';
@@ -41,6 +42,7 @@ export interface Agent {
   system_prompt: string;
   provider_id: string | null;
   model: string;
+  reasoning_effort: ReasoningEffort;
   default_lane: ResourceLane;
   tools_json: string;
   skills_json: string;

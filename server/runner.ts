@@ -257,6 +257,7 @@ export class OfficeRunner {
       let streamed = '';
       let result = await this.callWithResilience(task, agent, provider, {
         model: agent.model || provider.default_model,
+        reasoningEffort: agent.reasoning_effort ?? 'default',
         messages: conversation,
         onChunk: (chunk) => {
           streamed += chunk;
@@ -291,6 +292,7 @@ export class OfficeRunner {
         streamed = '';
         result = await this.callWithResilience(task, agent, provider, {
           model: agent.model || provider.default_model,
+          reasoningEffort: agent.reasoning_effort ?? 'default',
           messages: conversation,
           onChunk: (chunk) => {
             streamed += chunk;

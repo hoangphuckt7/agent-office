@@ -8,6 +8,7 @@ import type {
   Message,
   Mission,
   Provider,
+  ReasoningEffort,
   ResourceLane,
   Skill,
   Task,
@@ -52,6 +53,7 @@ export function createDatabase(dbPath: string) {
       system_prompt TEXT NOT NULL DEFAULT '',
       provider_id TEXT REFERENCES providers(id) ON DELETE RESTRICT,
       model TEXT NOT NULL DEFAULT '',
+      reasoning_effort TEXT NOT NULL DEFAULT 'default' CHECK(reasoning_effort IN ('default','low','medium','high')),
       default_lane TEXT NOT NULL DEFAULT 'api' CHECK(default_lane IN ('api','cpu','gpu')),
       tools_json TEXT NOT NULL DEFAULT '[]',
       skills_json TEXT NOT NULL DEFAULT '[]',
@@ -195,12 +197,20 @@ export function createDatabase(dbPath: string) {
     createAgent: (
       a: Omit<
         Agent,
-        'id' | 'status' | 'created_at' | 'tools_json' | 'skills_json' | 'daily_token_limit' | 'fallback_provider_id'
+        | 'id'
+        | 'status'
+        | 'created_at'
+        | 'tools_json'
+        | 'skills_json'
+        | 'daily_token_limit'
+        | 'fallback_provider_id'
+        | 'reasoning_effort'
       > & {
         tools_json?: string;
         skills_json?: string;
         daily_token_limit?: number;
         fallback_provider_id?: string | null;
+        reasoning_effort?: ReasoningEffort;
       }
     ): Agent => {
       const id = 'ag_' + randomUUID().slice(0, 8);
@@ -209,9 +219,10 @@ export function createDatabase(dbPath: string) {
       const skills_json = a.skills_json ?? '[]';
       const daily_token_limit = Math.max(0, Number(a.daily_token_limit ?? 0));
       const fallback_provider_id = a.fallback_provider_id ?? null;
+      const reasoning_effort: ReasoningEffort = a.reasoning_effort ?? 'default';
       db.prepare(
-        `INSERT INTO agents (id, department_id, name, role, system_prompt, provider_id, model, default_lane, tools_json, skills_json, daily_token_limit, fallback_provider_id, status, is_orchestrator, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)`
+        `INSERT INTO agents (id, department_id, name, role, system_prompt, provider_id, model, reasoning_effort, default_lane, tools_json, skills_json, daily_token_limit, fallback_provider_id, status, is_orchestrator, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)`
       ).run(
         id,
         a.department_id,
@@ -220,6 +231,7 @@ export function createDatabase(dbPath: string) {
         a.system_prompt,
         a.provider_id,
         a.model,
+        reasoning_effort,
         a.default_lane,
         tools_json,
         skills_json,
@@ -231,6 +243,7 @@ export function createDatabase(dbPath: string) {
       return {
         id,
         ...a,
+        reasoning_effort,
         tools_json,
         skills_json,
         daily_token_limit,
@@ -245,7 +258,7 @@ export function createDatabase(dbPath: string) {
       if (!cur) return undefined;
       const next = { ...cur, ...patch };
       db.prepare(
-        `UPDATE agents SET department_id = ?, name = ?, role = ?, system_prompt = ?, provider_id = ?, model = ?, default_lane = ?, tools_json = ?, skills_json = ?, daily_token_limit = ?, fallback_provider_id = ?, status = ?, is_orchestrator = ? WHERE id = ?`
+        `UPDATE agents SET department_id = ?, name = ?, role = ?, system_prompt = ?, provider_id = ?, model = ?, reasoning_effort = ?, default_lane = ?, tools_json = ?, skills_json = ?, daily_token_limit = ?, fallback_provider_id = ?, status = ?, is_orchestrator = ? WHERE id = ?`
       ).run(
         next.department_id,
         next.name,
@@ -253,6 +266,7 @@ export function createDatabase(dbPath: string) {
         next.system_prompt,
         next.provider_id,
         next.model,
+        next.reasoning_effort ?? 'default',
         next.default_lane,
         next.tools_json ?? '[]',
         next.skills_json ?? '[]',
@@ -636,6 +650,9 @@ function migrateSchema(db: DatabaseSync) {
   }
   if (!cols.some((c) => c.name === 'fallback_provider_id')) {
     db.exec('ALTER TABLE agents ADD COLUMN fallback_provider_id TEXT REFERENCES providers(id) ON DELETE SET NULL');
+  }
+  if (!cols.some((c) => c.name === 'reasoning_effort')) {
+    db.exec("ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'default'");
   }
 }
 

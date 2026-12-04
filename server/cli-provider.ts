@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { LLMMessage, LLMResult } from './llm.js';
+import type { ReasoningEffort } from './types.js';
 
 export interface CLIQuotaWindow {
   used_percent: number;
@@ -112,12 +113,14 @@ export async function callCodexCLI(
   model: string,
   messages: LLMMessage[],
   timeoutMs = 120_000,
-  onChunk?: (chunk: string) => void
+  onChunk?: (chunk: string) => void,
+  reasoningEffort: ReasoningEffort = 'default'
 ): Promise<LLMResult> {
   const prompt = buildPromptText(messages);
   const outFile = join(tmpdir(), `ao-codex-${randomUUID().slice(0, 8)}.txt`);
   const args = ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-o', outFile];
   if (model.trim()) args.push('-m', model.trim());
+  if (reasoningEffort !== 'default') args.push('-c', `model_reasoning_effort="${reasoningEffort}"`);
   args.push('-');
 
   try {
@@ -146,11 +149,13 @@ export async function callAgyCLI(
   model: string,
   messages: LLMMessage[],
   timeoutMs = 120_000,
-  onChunk?: (chunk: string) => void
+  onChunk?: (chunk: string) => void,
+  reasoningEffort: ReasoningEffort = 'default'
 ): Promise<LLMResult> {
   const prompt = buildPromptText(messages);
   const args = ['--print', '--output-format', 'text', '--disable-slash-commands'];
   if (model.trim()) args.push('--model', model.trim());
+  if (reasoningEffort !== 'default') args.push('--effort', reasoningEffort);
   args.push(prompt);
 
   const res = await runSpawn('agy', args, null, timeoutMs, onChunk);
@@ -175,9 +180,38 @@ export async function testCLIConnection(type: 'codex_cli' | 'agy_cli'): Promise<
   }
 }
 
-export function listCLIModels(type: 'codex_cli' | 'agy_cli'): string[] {
-  if (type === 'agy_cli') return [...AGY_MODELS];
-  const models = [...CODEX_MODELS];
+export async function listCLIModels(type: 'codex_cli' | 'agy_cli'): Promise<string[]> {
+  if (type === 'agy_cli') {
+    try {
+      const res = await runSpawn('agy', ['models'], null, 15_000);
+      const parsed = res.stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim().split('\t')[0]?.trim())
+        .filter((x): x is string => Boolean(x) && /^[a-z0-9._-]+$/i.test(x));
+      if (parsed.length > 0) return parsed;
+    } catch {
+      // fall through to fallback list
+    }
+    return [...AGY_MODELS];
+  }
+
+  // Codex CLI: read real models from ~/.codex/models_cache.json + active model from config.toml
+  const models: string[] = [];
+  try {
+    const cachePath = join(homedir(), '.codex', 'models_cache.json');
+    if (existsSync(cachePath)) {
+      const json = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+        models?: Array<{ slug?: string; visibility?: string }>;
+      };
+      for (const m of json.models ?? []) {
+        if (m.slug && m.visibility === 'list' && !models.includes(m.slug)) {
+          models.push(m.slug);
+        }
+      }
+    }
+  } catch {
+    // ignore malformed cache
+  }
   try {
     const cfgPath = join(homedir(), '.codex', 'config.toml');
     if (existsSync(cfgPath)) {
@@ -188,7 +222,7 @@ export function listCLIModels(type: 'codex_cli' | 'agy_cli'): string[] {
   } catch {
     // ignore
   }
-  return models;
+  return models.length > 0 ? models : [...CODEX_MODELS];
 }
 
 export function parseCodexRateLimitLine(line: string): {

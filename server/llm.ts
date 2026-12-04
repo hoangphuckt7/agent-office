@@ -1,4 +1,4 @@
-import type { Provider } from './types.js';
+import type { Provider, ReasoningEffort } from './types.js';
 import { callAgyCLI, callCodexCLI, listCLIModels, testCLIConnection } from './cli-provider.js';
 
 export interface LLMMessage {
@@ -10,6 +10,7 @@ export interface LLMCallOptions {
   provider: Provider;
   model: string;
   messages: LLMMessage[];
+  reasoningEffort?: ReasoningEffort;
   timeoutMs?: number;
   onChunk?: (chunk: string) => void;
 }
@@ -99,21 +100,22 @@ export async function callLLM(opts: LLMCallOptions): Promise<LLMResult> {
   }
 
   const chosenModel = model || provider.default_model;
+  const effort: ReasoningEffort = opts.reasoningEffort ?? 'default';
 
   if (provider.type === 'codex_cli') {
-    return callCodexCLI(chosenModel, messages, timeoutMs, onChunk);
+    return callCodexCLI(chosenModel, messages, timeoutMs, onChunk, effort);
   }
   if (provider.type === 'agy_cli') {
-    return callAgyCLI(chosenModel, messages, timeoutMs, onChunk);
+    return callAgyCLI(chosenModel, messages, timeoutMs, onChunk, effort);
   }
   if (provider.type === 'gemini') {
-    return callGemini(provider, chosenModel, messages, signal, onChunk);
+    return callGemini(provider, chosenModel, messages, signal, effort, onChunk);
   }
   if (provider.type === 'openai') {
-    return callOpenAI(provider, chosenModel, messages, signal, onChunk);
+    return callOpenAI(provider, chosenModel, messages, signal, effort, onChunk);
   }
   if (provider.type === 'anthropic') {
-    return callAnthropic(provider, chosenModel, messages, signal, onChunk);
+    return callAnthropic(provider, chosenModel, messages, signal, effort, onChunk);
   }
   return callOllama(provider, chosenModel, messages, signal, onChunk);
 }
@@ -123,6 +125,7 @@ async function callGemini(
   model: string,
   messages: LLMMessage[],
   signal: AbortSignal,
+  effort: ReasoningEffort,
   onChunk?: (chunk: string) => void
 ): Promise<LLMResult> {
   const base = cleanBaseUrl(provider.base_url, 'https://generativelanguage.googleapis.com');
@@ -138,6 +141,12 @@ async function callGemini(
   const body: Record<string, unknown> = { contents };
   if (systemText) {
     body.systemInstruction = { parts: [{ text: systemText }] };
+  }
+  if (effort !== 'default') {
+    const thinkingConfig = model.includes('2.5')
+      ? { thinkingBudget: effort === 'low' ? 1024 : effort === 'medium' ? 4096 : 16384 }
+      : { thinkingLevel: effort.toUpperCase() };
+    body.generationConfig = { thinkingConfig };
   }
 
   const res = await fetch(url, {
@@ -175,16 +184,19 @@ async function callOpenAI(
   model: string,
   messages: LLMMessage[],
   signal: AbortSignal,
+  effort: ReasoningEffort,
   onChunk?: (chunk: string) => void
 ): Promise<LLMResult> {
   const base = cleanBaseUrl(provider.base_url, 'https://api.openai.com/v1');
+  const payload: Record<string, unknown> = { model, messages, stream: true };
+  if (effort !== 'default') payload.reasoning_effort = effort;
   const res = await fetch(`${base}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${provider.api_key}`,
     },
-    body: JSON.stringify({ model, messages, stream: true }),
+    body: JSON.stringify(payload),
     signal,
   });
 
@@ -213,6 +225,7 @@ async function callAnthropic(
   model: string,
   messages: LLMMessage[],
   signal: AbortSignal,
+  effort: ReasoningEffort,
   onChunk?: (chunk: string) => void
 ): Promise<LLMResult> {
   const base = cleanBaseUrl(provider.base_url, 'https://api.anthropic.com');
@@ -221,6 +234,20 @@ async function callAnthropic(
     .filter((m) => m.role !== 'system')
     .map((m) => ({ role: m.role, content: m.content }));
 
+  const payload: Record<string, unknown> = {
+    model,
+    max_tokens: effort === 'high' ? 16384 : 4096,
+    system: system || undefined,
+    messages: chatMessages,
+    stream: true,
+  };
+  if (effort !== 'default') {
+    payload.thinking = {
+      type: 'enabled',
+      budget_tokens: effort === 'low' ? 1024 : effort === 'medium' ? 4096 : 10000,
+    };
+  }
+
   const res = await fetch(`${base}/v1/messages`, {
     method: 'POST',
     headers: {
@@ -228,13 +255,7 @@ async function callAnthropic(
       'x-api-key': provider.api_key,
       'anthropic-version': '2023-06-01',
     },
-    body: JSON.stringify({
-      model,
-      max_tokens: 4096,
-      system: system || undefined,
-      messages: chatMessages,
-      stream: true,
-    }),
+    body: JSON.stringify(payload),
     signal,
   });
 
@@ -334,7 +355,7 @@ async function readSSELines(res: Response, onData: (data: string) => void) {
 
 export async function listProviderModels(provider: Pick<Provider, 'type' | 'base_url' | 'api_key'>): Promise<string[]> {
   if (provider.type === 'codex_cli' || provider.type === 'agy_cli') {
-    return listCLIModels(provider.type);
+    return await listCLIModels(provider.type);
   }
   const signal = AbortSignal.timeout(15_000);
 

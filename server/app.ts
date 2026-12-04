@@ -16,7 +16,7 @@ import {
   safeWorkspacePath,
   writeWorkspaceFile,
 } from './tools.js';
-import type { Provider, ResourceLane } from './types.js';
+import type { Provider, ReasoningEffort, ResourceLane } from './types.js';
 
 function maskProvider(p: Provider) {
   const key = p.api_key ?? '';
@@ -250,6 +250,9 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
       system_prompt: String(body.system_prompt ?? '').trim(),
       provider_id: body.provider_id || null,
       model: String(body.model ?? '').trim(),
+      reasoning_effort: (['default', 'low', 'medium', 'high'].includes(body.reasoning_effort)
+        ? body.reasoning_effort
+        : 'default') as ReasoningEffort,
       default_lane: (['api', 'cpu', 'gpu'].includes(body.default_lane) ? body.default_lane : 'api') as ResourceLane,
       tools_json: Array.isArray(body.tools) ? JSON.stringify(body.tools) : String(body.tools_json ?? '[]'),
       skills_json: Array.isArray(body.skills) ? JSON.stringify(body.skills) : String(body.skills_json ?? '[]'),
@@ -270,6 +273,9 @@ export function createApp(db: OfficeDB, runner: OfficeRunner) {
     if (body.system_prompt !== undefined) patch.system_prompt = String(body.system_prompt).trim();
     if (body.provider_id !== undefined) patch.provider_id = body.provider_id || null;
     if (body.model !== undefined) patch.model = String(body.model).trim();
+    if (['default', 'low', 'medium', 'high'].includes(body.reasoning_effort)) {
+      patch.reasoning_effort = body.reasoning_effort;
+    }
     if (['api', 'cpu', 'gpu'].includes(body.default_lane)) patch.default_lane = body.default_lane;
     if (Array.isArray(body.tools)) patch.tools_json = JSON.stringify(body.tools);
     else if (typeof body.tools_json === 'string') patch.tools_json = body.tools_json;
